@@ -8,7 +8,7 @@
 # Language: code and comments are English, all output for the operator is German.
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.3.0"
+SCRIPT_VERSION="2.4.0"
 SCRIPT_PATH="${BASH_SOURCE[0]}"
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 
@@ -206,6 +206,7 @@ case "$IMAGE_BASE" in */*) ;; *) die "Image-Name nicht lesbar: $CURRENT_IMAGE" ;
 REPO="${IMAGE_BASE#*/}"
 BACKEND="${STACK}_backend"
 MIGRATE_SERVICE="${STACK}_migrate"
+PINNED="${STACK}_backend-pinned"   # optional second service (PINNED_NODE); follows the backend image
 BASE_URL="$(env_get "$ENV_FILE" PUBLIC_BASE_URL)"
 
 # ---- docker helpers ----------------------------------------------------------------------------------------------------
@@ -384,6 +385,7 @@ write_env_image() {
 # Render with exactly the same interpolation context as deployment. Never echo rendered data or Docker diagnostics:
 # both may contain credentials, including variables with innocuous names. Private files are removed by on_exit.
 check_stack_drift() {
+  validate_placement
   command -v jq >/dev/null 2>&1 || die "Die Driftprüfung benötigt jq. Bitte jq auf dem Swarm-Manager installieren."
   [ -n "$STACK_FILE" ] && [ -f "$STACK_FILE" ] || die "Stack-Datei für die Driftprüfung nicht gefunden; --stack-file angeben."
   [ -z "$DRIFT_DIR" ] || rm -rf "$DRIFT_DIR"
@@ -393,6 +395,8 @@ check_stack_drift() {
     dk stack config -c "$STACK_FILE" ${STACK_C_ARGS[@]+"${STACK_C_ARGS[@]}"} ) >"$DRIFT_DIR/stack" 2>/dev/null \
     || die "docker stack config ist fehlgeschlagen (Details zum Schutz von Zugangsdaten unterdrückt). Pflichtvariablen und Overlays prüfen."
   dk service inspect --format '{{json .Spec}}' "$BACKEND" >"$DRIFT_DIR/service" 2>/dev/null || die "Backend-Konfiguration nicht lesbar."
+  if service_exists "$PINNED"; then dk service inspect --format '{{json .Spec}}' "$PINNED" >"$DRIFT_DIR/pinned" 2>/dev/null || die "Konfiguration von backend-pinned nicht lesbar."
+  else echo null >"$DRIFT_DIR/pinned"; fi
   dk network ls --no-trunc --format '{{.ID}} {{.Name}}' >"$DRIFT_DIR/networks" 2>/dev/null || die "Netzwerkliste nicht lesbar."
   dk secret ls --format '{{.Name}}' >"$DRIFT_DIR/secrets" 2>/dev/null || die "Secret-Liste nicht lesbar."
   local rc=0
@@ -425,11 +429,16 @@ check_stack_drift() {
       line=substr($0, indent+1)
       if (indent==0) root=line
       if (indent==2 && root=="services:") service=line
-      if (indent==4 && root=="services:" && service=="backend:") section=line
+      if (indent==4 && root=="services:" && (service=="backend:" || service=="backend-pinned:")) section=line
+      if (indent==6 && root=="services:" && (service=="backend:" || service=="backend-pinned:")) subsection=line
       wanted=((root=="secrets:" || root=="networks:") && (indent<=2 || (indent==4 && line ~ /^(name|external):/)))
       if (root=="services:" && service=="backend:") {
         wanted=(section=="environment:" || section=="secrets:" ||
-          (section=="networks:" && indent<=6) || (section=="deploy:" && indent==6 && line ~ /^replicas:/))
+          (section=="networks:" && indent<=6) || (section=="deploy:" && indent==6 && line ~ /^replicas:/) ||
+          (section=="deploy:" && subsection=="placement:" && indent>=8))
+      }
+      if (root=="services:" && service=="backend-pinned:") {
+        wanted=(section=="deploy:" && ((indent==6 && line ~ /^replicas:/) || (subsection=="placement:" && indent>=8)))
       }
       # Keep ancestors so the same paths work regardless of section ordering.
       depth=int(indent/2); numeric[depth]=0
@@ -438,10 +447,15 @@ check_stack_drift() {
         line=substr(line,3)
       } else count[indent+2]=0
       pos=index(line, ":")
-      if (!pos) { if (wanted) exit 1; next }
+      if (!pos) {
+        # A scalar list item (placement constraints): the path ends at the list index.
+        if (wanted && numeric[depth-1]) { depth--; emit(line, 0); next }
+        if (wanted) exit 1
+        next
+      }
       key=substr(line,1,pos-1); value=substr(line,pos+1); sub(/^ /,"",value)
       keys[depth]=key
-      if (root=="services:" && indent==2 && key=="backend") { emit("{}",0); next }
+      if (root=="services:" && indent==2 && (key=="backend" || key=="backend-pinned")) { emit("{}",0); next }
       if (!wanted || value=="") next
       if (value ~ /^[|][+-]?$/) {
         block=1; blockindent=indent; chomp=substr(value,2); text=""; lines=0; next
@@ -453,7 +467,7 @@ check_stack_drift() {
     rc=12
   else
     jq -n --arg stack "$STACK" --slurpfile records "$DRIFT_DIR/records" \
-      --slurpfile service "$DRIFT_DIR/service" --rawfile networks "$DRIFT_DIR/networks" --rawfile available "$DRIFT_DIR/secrets" '
+      --slurpfile service "$DRIFT_DIR/service" --slurpfile pinned "$DRIFT_DIR/pinned" --rawfile networks "$DRIFT_DIR/networks" --rawfile available "$DRIFT_DIR/secrets" '
       def scalar:
         if startswith("\"") then
           [scan("\\\\(?:x[0-9A-Fa-f]{2}|.)|[^\\\\]+") |
@@ -468,6 +482,7 @@ check_stack_drift() {
         elif . == "{}" then {} elif . == "[]" then []
         else . end;
       def names: sort | map(if test("^[A-Za-z_][A-Za-z0-9_.-]*$") then . else "<Name verborgen>" end) | join(", ");
+      def cons: [(. // [])[] | gsub("\\s"; "")] | sort | unique;
       def difference($a; $b): (($a - $b) + ($b - $a)) | unique;
       (reduce $records[] as $r ({}; setpath(($r.path | map(if type == "string" then scalar else . end)); if $r.literal then $r.value else ($r.value | scalar) end))) as $config |
       $config.services.backend as $backend | $service[0] as $spec |
@@ -485,6 +500,13 @@ check_stack_drift() {
       [($container.Secrets // [])[] | [.SecretName,.File.Name,.File.UID,.File.GID,.File.Mode]] | unique as $actualSecrets |
       difference($expectedSecrets; $actualSecrets) as $secrets |
       ((($backend.deploy.replicas // "1") | tonumber) != $spec.Mode.Replicated.Replicas) as $replicas |
+      (($backend.deploy.placement.constraints | cons) != ([($spec.TaskTemplate.Placement.Constraints // [])[]] | cons) or
+        [($backend.deploy.placement.preferences // [])[] | .spread] != [($spec.TaskTemplate.Placement.Preferences // [])[] | .Spread.SpreadDescriptor]) as $placement |
+      $config.services["backend-pinned"] as $pc | $pinned[0] as $ps |
+      (if $pc == null then false
+        elif $ps == null then true
+        else ((($pc.deploy.replicas // "1") | tonumber) != ($ps.Mode.Replicated.Replicas // 0)) or
+          (($pc.deploy.placement.constraints | cons) != ([($ps.TaskTemplate.Placement.Constraints // [])[]] | cons)) end) as $pinneddrift |
       (reduce ($networks | split("\n")[] | select(length>0) | split(" ")) as $n ({}; .[$n[0]]=$n[1])) as $ids |
       [($backend.networks // {default:{}} | keys[]) as $key | ($config.networks[$key] // {}) as $d |
         $d.name // (if $d.external then $key else $stack+"_"+$key end)] | unique as $expectedNetworks |
@@ -494,9 +516,11 @@ check_stack_drift() {
       (if ($env|length)>0 then "Konfigurationsdrift: Umgebungsvariablen weichen ab (nur Namen): " + ($env|names) else empty end),
       (if ($secrets|length)>0 then "Konfigurationsdrift: Secret-Zuordnungen weichen ab: " + ([$secrets[][0]]|unique|names) else empty end),
       (if $replicas then "Konfigurationsdrift: Replikazahl weicht ab; beim Abgleich bleibt die laufende Anzahl erhalten." else empty end),
+      (if $placement then "Konfigurationsdrift: Platzierung (Constraints/Präferenzen) des Backends weicht ab." else empty end),
+      (if $pinneddrift then "Konfigurationsdrift: Platzierung oder Replikazahl von backend-pinned weicht ab, oder der Dienst fehlt." else empty end),
       (if ($nets|length)>0 then "Konfigurationsdrift: Netzwerkzuordnungen weichen ab: " + ($nets|names) else empty end),
       (if ($missing|length)>0 then "Fehlende Swarm-Secrets: " + ($missing|names) + ". Vor dem Deploy create-secrets.sh --add-only ausführen; bei eigenen Secret-Namen die Zuordnung prüfen." else empty end),
-      (if ($missing|length)>0 then 11 elif ($env|length)>0 or ($secrets|length)>0 or $replicas or ($nets|length)>0 then 10 else 0 end)
+      (if ($missing|length)>0 then 11 elif ($env|length)>0 or ($secrets|length)>0 or $replicas or $placement or $pinneddrift or ($nets|length)>0 then 10 else 0 end)
     ' >"$DRIFT_DIR/result" 2>/dev/null || rc=12
     if [ "$rc" = 0 ]; then
       rc="$(tail -n 1 "$DRIFT_DIR/result")"
@@ -528,6 +552,7 @@ deploy_current_stack() {
     dkl stack deploy --with-registry-auth --resolve-image never -c "$STACK_FILE" ${STACK_C_ARGS[@]+"${STACK_C_ARGS[@]}"} -c "$DRIFT_DIR/preserve.json" "$STACK" ) >/dev/null 2>&1 \
     || die "docker stack deploy ist fehlgeschlagen (Details zum Schutz von Zugangsdaten unterdrückt). Secrets mit create-secrets.sh --add-only prüfen; Pflichtvariablen, Overlays und Zeitüberschreitung prüfen."
   watch_rollout
+  watch_pinned
 }
 
 # Recreates the one-shot migrate service from the stack file without changing the running backend: the stack is
@@ -599,13 +624,13 @@ EOF
 }
 
 watch_rollout() {
-  local phase_start waited ustate replicas running now last=""
+  local svc="${1:-$BACKEND}" phase_start waited ustate replicas running now last=""
   phase_start=$SECONDS
   while :; do
     waited=$((SECONDS - phase_start))
-    ustate="$(dk service inspect "$BACKEND" --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' 2>/dev/null || true)"
-    replicas="$(dk service ls --filter "name=${BACKEND}" --format '{{.Replicas}}' 2>/dev/null | head -n 1 || true)"
-    running="$(dk service ps "$BACKEND" --filter desired-state=running --format '{{.CurrentState}}' 2>/dev/null | sed 's/ .*//' | sort | uniq -c | awk '{printf "%s %s, ", $1, $2}' | sed 's/, $//' || true)"
+    ustate="$(dk service inspect "$svc" --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' 2>/dev/null || true)"
+    replicas="$(dk service ls --filter "name=${svc}" --format '{{.Name}} {{.Replicas}}' 2>/dev/null | awk -v n="$svc" '$1==n {print $2}' | head -n 1 || true)"
+    running="$(dk service ps "$svc" --filter desired-state=running --format '{{.CurrentState}}' 2>/dev/null | sed 's/ .*//' | sort | uniq -c | awk '{printf "%s %s, ", $1, $2}' | sed 's/, $//' || true)"
     now="Update=${ustate:-keins} Replikas=${replicas} Tasks: ${running}"
     if [ "$now" != "$last" ]; then say "$now"; last="$now"; fi
     case "$ustate" in
@@ -615,20 +640,58 @@ watch_rollout() {
           */*) if [ "${replicas%%/*}" = "${replicas##*/}" ]; then good "Alle Replikas laufen; kein Rollout offen."; break; fi ;;
         esac ;;
       paused|rollback_started|rollback_completed|rollback_paused)
-        dk service inspect "$BACKEND" --format '{{.UpdateStatus.Message}}' >&2 || true
-        dk service ps "$BACKEND" --no-trunc --format '{{.Name}} {{.CurrentState}} {{.Error}}' | head -n 6 >&2 || true
+        dk service inspect "$svc" --format '{{.UpdateStatus.Message}}' >&2 || true
+        dk service ps "$svc" --no-trunc --format '{{.Name}} {{.CurrentState}} {{.Error}}' | head -n 6 >&2 || true
         die "Das Rollout war nicht erfolgreich (${ustate}); Swarm setzt automatisch zurück, siehe docs/UPDATE.md." ;;
     esac
     if [ "$waited" -ge "$ROLLOUT_SECONDS" ]; then
       echo "Task-Liste des Backends:" >&2
-      dk service ps "$BACKEND" --no-trunc >&2 || true
+      dk service ps "$svc" --no-trunc >&2 || true
       echo "Letzte Logzeilen:" >&2
-      dk service logs --tail 40 "$BACKEND" >&2 || true
+      dk service logs --tail 40 "$svc" >&2 || true
       die "Das Rollout wurde in ${ROLLOUT_SECONDS} s nicht fertig (Update=${ustate:-keins}). Neue Tasks bleiben ungesund, solange /ready fehlschlägt (Datenbank nicht erreichbar, Pool-Zeitüberschreitungen, Schema nicht aktuell). Swarm aktualisiert weiter oder setzt selbst zurück."
     fi
     sleep 3
   done
-  dk service ps "$BACKEND" --filter desired-state=running --format 'table {{.Name}}\t{{.Node}}\t{{.Image}}\t{{.CurrentState}}'
+  dk service ps "$svc" --filter desired-state=running --format 'table {{.Name}}\t{{.Node}}\t{{.Image}}\t{{.CurrentState}}'
+}
+
+# backend-pinned (optional, PINNED_NODE) always runs the backend image: never two versions on one schema.
+# An idle service (0 replicas) only gets the image so that it is current when it is switched on.
+pinned_follow() { # pinned_follow IMAGE [--force]
+  service_exists "$PINNED" || return 0
+  say "Ziehe ${PINNED} auf ${1} nach."
+  dk service update --detach --with-registry-auth --image "$1" ${2:+"$2"} "$PINNED" >/dev/null
+  watch_pinned
+}
+watch_pinned() {
+  local n
+  service_exists "$PINNED" || return 0
+  n="$(svc_field "$PINNED" '{{.Spec.Mode.Replicated.Replicas}}')"
+  case "$n" in ""|0) say "${PINNED}: 0 Replikate, kein Rollout zu beobachten."; return 0 ;; esac
+  watch_rollout "$PINNED"
+}
+
+# PLACEMENT_*, PINNED_*, EXCLUDE_LABEL from the env file: reject values Swarm would refuse or silently misread.
+validate_placement() {
+  local v k n r re_label re_cons
+  re_label='^[A-Za-z0-9][A-Za-z0-9_.-]*$'
+  re_cons='^(node\.(id|hostname|role|platform\.os|platform\.arch)|(node|engine)\.labels\.[A-Za-z0-9_.-]+)[[:space:]]*(==|!=)[[:space:]]*[A-Za-z0-9_.-]+$'
+  n="$(env_get "$ENV_FILE" PINNED_NODE)"; r="$(env_get "$ENV_FILE" PINNED_REPLICAS)"
+  if [ -n "$n" ] && ! [[ "$n" =~ $re_label ]]; then die "Platzierung: PINNED_NODE muss ein Hostname sein (Buchstaben, Ziffern, . _ -), nicht '${n}'."; fi
+  if [ -n "$r" ] && ! [[ "$r" =~ ^(0|[1-9][0-9]{0,2})$ ]]; then die "Platzierung: PINNED_REPLICAS muss eine ganze Zahl 0..999 sein, nicht '${r}'."; fi
+  if [ -n "$r" ] && [ "$r" != 0 ] && [ -z "$n" ]; then
+    die "Platzierung: PINNED_REPLICAS=${r} ohne PINNED_NODE: backend-pinned bliebe ohne passenden Knoten dauerhaft 'pending'. PINNED_NODE setzen oder PINNED_REPLICAS leeren."
+  fi
+  if [ -n "$n" ] && [ -z "$r" ]; then warn "PINNED_NODE ist gesetzt, PINNED_REPLICAS nicht: es wird KEIN Container auf ${n} festgelegt (Standard 0). PINNED_REPLICAS=1 setzen, um ihn zu erzwingen."; fi
+  v="$(env_get "$ENV_FILE" EXCLUDE_LABEL)"
+  if [ -n "$v" ] && ! [[ "$v" =~ $re_label ]]; then die "Platzierung: EXCLUDE_LABEL muss ein Label-Schlüssel sein (Buchstaben, Ziffern, . _ -), nicht '${v}'."; fi
+  v="$(env_get "$ENV_FILE" PLACEMENT_SPREAD)"
+  if [ -n "$v" ] && ! [[ "$v" =~ ^(node|engine)\.labels\.[A-Za-z0-9_.-]+$ ]]; then die "Platzierung: PLACEMENT_SPREAD muss node.labels.<Schlüssel> oder engine.labels.<Schlüssel> sein, nicht '${v}'."; fi
+  for k in PLACEMENT_CONSTRAINT_1 PLACEMENT_CONSTRAINT_2 PLACEMENT_CONSTRAINT_3; do
+    v="$(env_get "$ENV_FILE" "$k")"
+    if [ -n "$v" ] && ! [[ "$v" =~ $re_cons ]]; then die "Platzierung: ${k} ist keine einzelne gültige Swarm-Bedingung (Beispiel node.role==worker; genau eine, ohne Komma): '${v}'."; fi
+  done
 }
 
 check_result() {
@@ -649,7 +712,7 @@ preflight_services() {
 
 # ---- mode: status ------------------------------------------------------------------------------------------------------
 do_status() {
-  local problems=0 bak_image mig_line mig_state mig_err ustate replicas running_img path
+  local problems=0 bak_image mig_line mig_state mig_err ustate replicas running_img pinned_img path
   say "update.sh Version ${SCRIPT_VERSION}"
   echo "Stack:            ${STACK}"
   echo "Env-Datei:        ${ENV_FILE}"
@@ -669,6 +732,13 @@ do_status() {
     if [ "$running_img" != "$CURRENT_IMAGE" ]; then echo "PROBLEM: das laufende Backend-Image weicht von der .env ab (Update unvollständig oder nicht per Skript?)"; problems=$((problems + 1)); fi
     case "$ustate" in ""|completed) ;; *) echo "PROBLEM: Rollout-Zustand '${ustate}'"; problems=$((problems + 1)) ;; esac
     case "$replicas" in */*) if [ "${replicas%%/*}" != "${replicas##*/}" ]; then echo "PROBLEM: nicht alle Replikas laufen (${replicas})"; problems=$((problems + 1)); fi ;; esac
+    if service_exists "$PINNED"; then
+      pinned_img="$(svc_field "$PINNED" '{{.Spec.TaskTemplate.ContainerSpec.Image}}' | sed 's/@sha256:.*//')"
+      replicas="$(dk service ls --filter "name=${PINNED}" --format '{{.Name}} {{.Replicas}}' 2>/dev/null | awk -v n="$PINNED" '$1==n {print $2}' | head -n 1 || true)"
+      echo "Dienst backend-pinned: Image ${pinned_img:-?}, Replikas ${replicas:-?}"
+      if [ "$pinned_img" != "$running_img" ]; then echo "PROBLEM: backend-pinned läuft nicht mit dem Backend-Image (${running_img:-?})."; problems=$((problems + 1)); fi
+      case "$replicas" in */*) if [ "${replicas%%/*}" != "${replicas##*/}" ]; then echo "PROBLEM: nicht alle Replikas von backend-pinned laufen (${replicas}); passt PINNED_NODE zu einem vorhandenen Knoten?"; problems=$((problems + 1)); fi ;; esac
+    fi
   else
     echo "PROBLEM: der Dienst ${BACKEND} existiert nicht."; problems=$((problems + 1))
   fi
@@ -720,6 +790,7 @@ do_rollback() {
   dk service update --detach --with-registry-auth --image "$prev" "$BACKEND" >/dev/null
   say "Update gestartet; beobachte das Rollout ..."
   watch_rollout
+  pinned_follow "$prev"
   step "Ergebnis prüfen"; PHASE="check"
   check_result
   good "Rollback fertig nach $(elapsed). Die vorherige .env steht jetzt in ${ENV_FILE}.bak (ein zweiter --rollback geht wieder vor)."
@@ -797,6 +868,7 @@ do_update() {
   dk service update --detach --with-registry-auth --image "$NEW_IMAGE" $force_flag "$BACKEND" >/dev/null
   say "Update gestartet; beobachte das Rollout ..."
   watch_rollout
+  pinned_follow "$NEW_IMAGE" "$force_flag"
 
   step "Ergebnis prüfen"; PHASE="check"
   check_result

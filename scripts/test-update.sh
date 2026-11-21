@@ -35,9 +35,22 @@ if [ "$1 $2" = "secret ls" ]; then
 fi
 if [ "$1 $2" = "network ls" ]; then echo 'network123 timetrack_default'; exit 0; fi
 if [ "$1 $2" = "service inspect" ]; then
-  if [[ "$args" == *'{{json .Spec}}'* ]]; then jq '.[0].Spec' "$ST/service"; exit 0; fi
   name="${*: -1}"
+  if [[ "$args" == *'{{json .Spec}}'* ]]; then
+    if [ "$name" = timetrack_backend-pinned ]; then [ -f "$ST/pinned_exists" ] || nosvc "$name"; cat "$ST/pinned_spec"; exit 0; fi
+    jq '.[0].Spec' "$ST/service"; exit 0
+  fi
   if [ "$name" = timetrack_migrate ]; then exists || nosvc "$name"; echo abc123; exit 0; fi
+  if [ "$name" = timetrack_backend-pinned ]; then
+    [ -f "$ST/pinned_exists" ] || nosvc "$name"
+    case "$args" in
+      *ContainerSpec.Image*) cat "$ST/pinned_image" ;;
+      *Replicated.Replicas*) cat "$ST/pinned_replicas" ;;
+      *UpdateStatus.State*) echo completed ;;
+      *) echo pinned123 ;;
+    esac
+    exit 0
+  fi
   case "$args" in
     *ContainerSpec.Image*) echo "ghcr.io/example/timetrack-backend:sha-aaaaaaa@sha256:0123456789abcdef" ;;
     *Replicated.Replicas*) echo 2 ;;
@@ -74,10 +87,23 @@ if [ "$1 $2" = "service update" ]; then
     esac
     exit 0
   fi
+  if [ "$name" = timetrack_backend-pinned ]; then
+    [ -f "$ST/pinned_exists" ] || nosvc "$name"
+    img="$(printf '%s\n' "$@" | awk 'p {print; exit} $0=="--image" {p=1}')"; [ -z "$img" ] || echo "$img" > "$ST/pinned_image"
+    exit 0
+  fi
   [ -f "$ST/backend_update_fail" ] && { echo "Error: update failed" >&2; exit 1; }
   exit 0
 fi
-if [ "$1 $2" = "service ls" ]; then case "$args" in *"{{.Name}}"*) echo "timetrack_backend 2/2" ;; *) echo "2/2" ;; esac; exit 0; fi
+if [ "$1 $2" = "service ls" ]; then
+  # Real `docker service ls --filter name=X` matches by PREFIX: with backend-pinned present both rows are returned.
+  if [ -f "$ST/pinned_exists" ] && [[ "$args" != *"name=timetrack_backend-pinned"* ]]; then
+    case "$args" in *"{{.Name}}"*) printf 'timetrack_backend 2/2\ntimetrack_backend-pinned %s\n' "$(cat "$ST/pinned_ls")" ;; *) printf '2/2\n%s\n' "$(cat "$ST/pinned_ls")" ;; esac
+  elif [[ "$args" == *"name=timetrack_backend-pinned"* ]]; then
+    case "$args" in *"{{.Name}}"*) echo "timetrack_backend-pinned $(cat "$ST/pinned_ls")" ;; *) cat "$ST/pinned_ls" ;; esac
+  else case "$args" in *"{{.Name}}"*) echo "timetrack_backend 2/2" ;; *) echo "2/2" ;; esac; fi
+  exit 0
+fi
 if [ "$1 $2" = "service logs" ]; then echo "No new migrations."; exit 0; fi
 if [ "$1 $2" = "stack deploy" ]; then
   echo "STACKDEPLOY TIMETRACK_IMAGE=${TIMETRACK_IMAGE:-} BACKEND_REPLICAS=${BACKEND_REPLICAS:-}" >> "$ST/log"
@@ -328,6 +354,117 @@ check "migrate-dir: changes no file" "$([ "$before" = "$(cksum "$D/old-stack.yml
 OUT="$(bash "$D/app/migrate-dir.sh" --old-stack "$SRC/stack.yaml" --old-env "$SRC/.env.example" 2>&1)"; RC=$?
 check "migrate-dir: identical stack and complete env: exit 0" "$([ "$RC" = 0 ] && has 'keine Auffälligkeiten' && echo 0 || echo 1)" "$OUT"
 
+# 17b. Placement: backend-pinned (optional second service), placement drift, validation of the placement variables.
+with_pinned() { # with_pinned REPLICAS: the stack runs backend-pinned (REPLICAS desired) on the old image
+  touch "$ST/pinned_exists"; echo "$OLD_IMAGE@sha256:0123456789abcdef" > "$ST/pinned_image"
+  echo "$1" > "$ST/pinned_replicas"; echo "$1/$1" > "$ST/pinned_ls"
+}
+new_case pinned_update 1
+with_pinned 1
+run_case --yes --tag "$NEW_TAG"
+check "pinned: update moves backend-pinned to the new image too" "$([ "$RC" = 0 ] && [ "$(cat "$ST/pinned_image")" = "$NEW_IMAGE" ] && echo 0 || echo 1)" "$OUT"
+check "pinned: the backend is updated before backend-pinned" "$(awk '/service update.*timetrack_backend$/ {b=NR} /service update.*timetrack_backend-pinned$/ {p=NR} END {exit !(b && p && b < p)}' "$ST/log" && echo 0 || echo 1)"
+new_case pinned_idle 1
+with_pinned 0
+run_case --yes --tag "$NEW_TAG"
+check "pinned: an idle backend-pinned (0 replicas) gets the image too, no extra rollout wait" "$([ "$RC" = 0 ] && [ "$(cat "$ST/pinned_image")" = "$NEW_IMAGE" ] && echo 0 || echo 1)" "$OUT"
+new_case pinned_none 1
+run_case --yes --tag "$NEW_TAG"
+check "pinned: without backend-pinned nothing is updated for it" "$([ "$RC" = 0 ] && ! logged 'backend-pinned' || true; [ "$RC" = 0 ] && ! grep -q 'service update.*backend-pinned' "$ST/log" && echo 0 || echo 1)" "$OUT"
+new_case pinned_rollback 1
+with_pinned 1
+run_case --yes --tag "$NEW_TAG"
+run_case --rollback --yes
+check "pinned: rollback moves backend-pinned back as well" "$([ "$RC" = 0 ] && [ "$(cat "$ST/pinned_image")" = "$OLD_IMAGE" ] && echo 0 || echo 1)" "$OUT"
+new_case pinned_status 1
+with_pinned 1
+echo "$NEW_IMAGE" > "$ST/pinned_image"
+run_case --status
+check "status: backend-pinned on a different image than the backend is a PROBLEM" "$([ "$RC" = 1 ] && has 'backend-pinned' && has 'PROBLEM' && echo 0 || echo 1)" "$OUT"
+new_case pinned_status_ok 1
+with_pinned 1
+run_case --status
+check "status: backend-pinned on the same image is fine" "$([ "$RC" = 0 ] && has 'backend-pinned' && echo 0 || echo 1)" "$OUT"
+new_case pinned_ls 1
+with_pinned 1
+run_case --yes --tag "$NEW_TAG"
+check "rollout watch ignores the prefix-matching backend-pinned row of service ls" "$(! has 'Replikas=0/0' && echo 0 || echo 1)" "$OUT"
+
+# Placement drift: constraints and preferences of the running backend versus the rendered stack.
+new_case place_drift 1
+python3 -I - "$ST" <<'PY'
+import json, sys
+st = sys.argv[1]
+r = open(st + "/rendered").read().replace("    deploy:\n      replicas: 2\n",
+    "    deploy:\n      replicas: 2\n      placement:\n        constraints:\n          - node.role==worker\n          - node.labels.reserved!=true\n        preferences:\n          - spread: node.labels.zone\n")
+open(st + "/rendered", "w").write(r)
+s = json.load(open(st + "/service"))
+s[0]["Spec"]["TaskTemplate"]["Placement"] = {"Constraints": ["node.platform.os == linux"]}
+json.dump(s, open(st + "/service", "w"))
+PY
+run_case --status
+check "placement drift: changed constraints and preferences are reported" "$([ "$RC" = 1 ] && has 'Platzierung' && echo 0 || echo 1)" "$OUT"
+python3 -I - "$ST" <<'PY'
+import json, sys
+st = sys.argv[1]
+s = json.load(open(st + "/service"))
+s[0]["Spec"]["TaskTemplate"]["Placement"] = {"Constraints": ["node.labels.reserved!=true", "node.role==worker"], "Preferences": [{"Spread": {"SpreadDescriptor": "node.labels.zone"}}]}
+json.dump(s, open(st + "/service", "w"))
+PY
+run_case --status
+check "placement drift: same set in another order is clean" "$([ "$RC" = 0 ] && has 'Keine Konfigurationsdrift' && echo 0 || echo 1)" "$OUT"
+
+# The REAL stack.yaml rendered by the real `docker stack config` against fake running services (parser + comparison end to end).
+real_render() { # real_render [VAR=value ...]: render deploy/swarm/stack.yaml with neutral fixtures into $ST/real_rendered
+  env -i PATH="$PATH" HOME="$HOME" TIMETRACK_IMAGE="$OLD_IMAGE" DB_HOST=db.example.test PUBLIC_BASE_URL=https://tt.example.test \
+    WEBAUTHN_RP_ID=tt.example.test WEBAUTHN_ORIGIN=https://tt.example.test "$@" docker stack config -c "$D/app/stack.yaml" > "$ST/real_rendered"
+}
+real_specs() { # real_specs 'backend constraints JSON' 'backend preferences JSON' pinned_replicas 'pinned constraint'
+  jq --argjson c "$1" --argjson p "$2" '.[0].Spec.TaskTemplate.Placement={Constraints:$c,Preferences:$p}' "$ST/service" > "$ST/changed"; mv "$ST/changed" "$ST/service"
+  touch "$ST/pinned_exists"; echo "$OLD_IMAGE" > "$ST/pinned_image"; echo "$3" > "$ST/pinned_replicas"; echo "$3/$3" > "$ST/pinned_ls"
+  jq -n --argjson r "$3" --arg c "$4" '{TaskTemplate:{Placement:{Constraints:[$c]},ContainerSpec:{}},Mode:{Replicated:{Replicas:$r}}}' > "$ST/pinned_spec"
+}
+new_case real_default 1
+real_render; check "real stack.yaml renders (default, no placement variables)" "$?"
+real_specs '["node.platform.os == linux","node.labels.__exclude_unset__!=true"]' '[{"Spread":{"SpreadDescriptor":"node.platform.os"}}]' 0 'node.hostname==__pinning_disabled__'
+run_case --status
+check "real stack.yaml default: placement of backend and backend-pinned matches, parser ok" "$(! has 'Platzierung' && ! has 'Driftprüfung fehlgeschlagen' && echo 0 || echo 1)" "$OUT"
+new_case real_optin 1
+printf 'PINNED_NODE=worker-a\nPINNED_REPLICAS=1\nEXCLUDE_LABEL=reserved\nPLACEMENT_SPREAD=node.labels.zone\nPLACEMENT_CONSTRAINT_1=node.role==worker\n' >> "$D/app/.env"
+real_render PINNED_NODE=worker-a PINNED_REPLICAS=1 EXCLUDE_LABEL=reserved PLACEMENT_SPREAD=node.labels.zone PLACEMENT_CONSTRAINT_1=node.role==worker
+check "real stack.yaml renders (opt-in: pinned node, exclude label, spread, constraint)" "$?"
+real_specs '["node.platform.os == linux","node.labels.__exclude_unset__!=true"]' '[{"Spread":{"SpreadDescriptor":"node.platform.os"}}]' 0 'node.hostname==__pinning_disabled__'
+run_case --status
+check "real stack.yaml opt-in vs. old services: backend AND backend-pinned placement drift reported" "$([ "$RC" = 1 ] && [ "$(printf '%s\n' "$OUT" | grep -c 'Platzierung')" = 2 ] && echo 0 || echo 1)" "$OUT"
+real_specs '["node.platform.os == linux","node.role==worker","node.labels.reserved!=true"]' '[{"Spread":{"SpreadDescriptor":"node.labels.zone"}}]' 1 'node.hostname==worker-a'
+run_case --status
+check "real stack.yaml opt-in vs. matching services: no placement drift" "$(! has 'Platzierung' && ! has 'Driftprüfung fehlgeschlagen' && echo 0 || echo 1)" "$OUT"
+new_case real_pinned_missing 1
+printf 'PINNED_NODE=worker-a\nPINNED_REPLICAS=1\n' >> "$D/app/.env"
+real_render PINNED_NODE=worker-a PINNED_REPLICAS=1
+run_case --status
+check "real stack.yaml: backend-pinned defined by the stack but missing in Swarm is drift (an old installation)" "$([ "$RC" = 1 ] && has 'backend-pinned' && has 'Platzierung' && echo 0 || echo 1)" "$OUT"
+
+# Validation of the placement variables in .env (nothing is changed on failure).
+new_case place_ok 1
+printf 'PINNED_NODE=worker-a\nPINNED_REPLICAS=1\nEXCLUDE_LABEL=reserved\nPLACEMENT_SPREAD=node.labels.zone\nPLACEMENT_CONSTRAINT_1="node.role==worker"\nPLACEMENT_CONSTRAINT_2=node.labels.disk==ssd\n' >> "$D/app/.env"
+run_case --dry-run --tag "$NEW_TAG"
+check "placement vars: valid values pass" "$([ "$RC" = 0 ] && echo 0 || echo 1)" "$OUT"
+for bad in 'PINNED_REPLICAS=1' 'PINNED_NODE=bad node' 'PINNED_NODE=w1\nPINNED_REPLICAS=x' 'PINNED_NODE=w1\nPINNED_REPLICAS=-1' 'EXCLUDE_LABEL=a b' 'PLACEMENT_SPREAD=zone' 'PLACEMENT_CONSTRAINT_2=nonsense' 'PLACEMENT_CONSTRAINT_3=node.role==worker,node.role==manager'; do
+  new_case place_bad 1
+  printf "$bad\n" >> "$D/app/.env"
+  run_case --yes --tag "$NEW_TAG"
+  check "placement vars: invalid '${bad//\\n/ + }' stops before any change" "$([ "$RC" = 1 ] && has 'Platzierung' && ! logged 'service update' && ! logged 'stack deploy' && [ "$(env_image "$D/app/.env")" = "$OLD_IMAGE" ] && echo 0 || echo 1)" "$OUT"
+done
+new_case place_warn 1
+printf 'PINNED_NODE=worker-a\n' >> "$D/app/.env"
+run_case --dry-run --tag "$NEW_TAG"
+check "placement vars: PINNED_NODE without PINNED_REPLICAS warns (no container is pinned) but continues" "$([ "$RC" = 0 ] && has 'PINNED_REPLICAS' && echo 0 || echo 1)" "$OUT"
+new_case place_zero 1
+printf 'PINNED_REPLICAS=0\n' >> "$D/app/.env"
+run_case --dry-run --tag "$NEW_TAG"
+check "placement vars: PINNED_REPLICAS=0 without a node is fine (pinning off)" "$([ "$RC" = 0 ] && echo 0 || echo 1)" "$OUT"
+
 # 18. migrate-dir.sh: .env proposal from an old stack file (no secret values, only keys the new stack takes from .env).
 new_case proposal 1
 cat > "$D/old2.yml" <<'YAML'
@@ -438,7 +575,7 @@ networks:
 YAML
   docker stack config -c "$D/input.yaml" > "$ST/real_rendered"
   check "normalized YAML: real docker stack config succeeds" "$?"
-  jq -n '[{Spec:{TaskTemplate:{ContainerSpec:{Env:["EMPTY=", "QUOTED=a \"quote\", a backslash \\ and colon: yes", "SINGLE=it\u0027s quoted", "CONTROL=\u0001\u0007\u000b\u001b\u0085\u2028\u2029", "TRAILING=first\nsecond\n", "MULTILINE=first\nsecond"],Secrets:[{SecretName:"tt_oidc_client_secret",File:{Name:"custom",UID:"12",GID:"34",Mode:256}}]},Networks:[{Target:"timetrack_internal"},{Target:"network123"}]},Mode:{Replicated:{Replicas:1}}}}]' > "$ST/service"
+  jq -n '[{Spec:{TaskTemplate:{ContainerSpec:{Env:["EMPTY=", "QUOTED=a \"quote\", a backslash \\ and colon: yes", "SINGLE=it\u0027s quoted", "CONTROL=\u0001\u0007\u000b\u001b\u0085\u2028\u2029", "TRAILING=first\nsecond\n", "MULTILINE=first\nsecond"],Secrets:[{SecretName:"tt_oidc_client_secret",File:{Name:"custom",UID:"12",GID:"34",Mode:256}}]},Networks:[{Target:"timetrack_internal"},{Target:"network123"}],Placement:{Constraints:["node.platform.os == linux"]}},Mode:{Replicated:{Replicas:1}}}}]' > "$ST/service"
   run_case --status
   check "normalized YAML: quoted/multiline/null/empty env, secret metadata and network names match" "$([ "$RC" = 0 ] && has 'Keine Konfigurationsdrift' && echo 0 || echo 1)" "$OUT"
   jq '.[0].Spec.TaskTemplate.ContainerSpec.Secrets[0].File.Mode=292 | .[0].Spec.TaskTemplate.ContainerSpec.Env += ["UNSET="]' "$ST/service" > "$ST/changed"
