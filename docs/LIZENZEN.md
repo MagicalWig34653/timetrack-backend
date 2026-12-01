@@ -28,6 +28,7 @@ Alle 43 Pins aus `Package.resolved` (42 aus C4 plus `zipfoundation` seit C11); L
 | `swift-asn1` | transitiv | `1.7.3` | `3b6410f7dee09eb33cdd26260c5fd47fda19b0e2` | `Apache-2.0` | `swift-asn1/LICENSE.txt` |
 | `swift-async-algorithms` | transitiv | `1.1.7` | `13713a4ffdee8abd929f92568ee9462a46ae26e0` | `Apache-2.0 WITH Swift-exception` | `swift-async-algorithms/LICENSE.txt` |
 | `swift-atomics` | transitiv | `1.3.1` | `0442cb5a3f98ab802acb777929fdb446bda11a34` | `Apache-2.0 WITH Swift-exception` | `swift-atomics/LICENSE.txt` |
+| `swift-cbor` | direkt | `1.0.0-rc.1` | `bf0addcfeb59d5e49c519ca6c6bbabb8f47a1b92` | `MIT` | `swift-cbor/LICENSE` |
 | `swift-certificates` | transitiv | `1.21.0` | `ff86b924ead66f853b8baf91f3c41926a8f36177` | `Apache-2.0` | `swift-certificates/LICENSE.txt` |
 | `swift-collections` | transitiv | `1.7.3` | `35a1edcb8ebd2bfe251d587f0b69e62af28f508c` | `Apache-2.0 WITH Swift-exception` | `swift-collections/LICENSE.txt` |
 | `swift-configuration` | transitiv | `1.2.2` | `8bae88f79dbddec793390c5bf3e2abb4ac2ece42` | `Apache-2.0` | `swift-configuration/LICENSE.txt` |
@@ -46,7 +47,6 @@ Alle 43 Pins aus `Package.resolved` (42 aus C4 plus `zipfoundation` seit C11); L
 | `swift-service-context` | transitiv | `1.5.0` | `014d2485dc62d6258521db1adcf12baceb2c136a` | `Apache-2.0` | `swift-service-context/LICENSE.txt` |
 | `swift-service-lifecycle` | transitiv | `2.12.1` | `c55297914e26ce3085b73ca88c521ef99136f6ad` | `Apache-2.0` | `swift-service-lifecycle/LICENSE.txt` |
 | `swift-system` | transitiv | `1.8.1` | `869129b7bf4ecc57b97d0193ad29690ca2134750` | `Apache-2.0 WITH Swift-exception` | `swift-system/LICENSE.txt` |
-| `swiftcbor` | transitiv | `0.6.0` | `fd929a6d8f7651ce0f63fc99397fd5762358cc29` | `Unlicense` | `SwiftCBOR/UNLICENSE` |
 | `vapor` | direkt | `4.122.2` | `33e61d0a02a9ddc9f025f8398a0dc24774f6cbe1` | `MIT` | `vapor/LICENSE` |
 | `webauthn-swift` | direkt | `1.0.0-beta.1` | `909cf4193cde7d64196553c4245ab647a68aaaca` | `Apache-2.0` | `webauthn-swift/LICENSE` |
 | `websocket-kit` | transitiv | `2.16.2` | `90bbbdab3ede12c803cfbe91646f291c092517a3` | `MIT` | `websocket-kit/LICENSE` |
@@ -56,7 +56,7 @@ Alle 43 Pins aus `Package.resolved` (42 aus C4 plus `zipfoundation` seit C11); L
 
 Die erfassten Hauptlizenzen `MIT` und `Apache-2.0` sind mit dem AGPLv3-Projekt vereinbar; BSD-2-/3-Clause und ISC ebenfalls. Die sechs Apache-Lizenzen mit `Swift-exception` enthalten zusätzlich eine Runtime-Ausnahme, keine zusätzliche Einschränkung. Lizenz- und Copyright-Pflichten bleiben bei der Weitergabe zu beachten. Grundlage: [GNU-Lizenzübersicht](https://www.gnu.org/licenses/license-list.html).
 
-- `SwiftCBOR`: **Sonderfall `Unlicense`**, anhand `UNLICENSE` bestätigt; laut GNU GPL-kompatibel, keine unbekannte Lizenz.
+- `swift-cbor` (Modul `CBOR`, MIT) ersetzt seit `webauthn-swift` 1.0.0-beta.4 das frühere `SwiftCBOR` (Unlicense); das Backend deklariert es selbst als direkte Abhängigkeit, weil `WebAuthnService` es importiert.
 - `Argon2Swift`: **unstabile Branch-Abhängigkeit `main`**, im Lockfile auf obige Revision fixiert. Updates können API und transitive Revisionen verändern. Vor Updates gezielt testen und Inventar erneuern.
 - `phc-winner-argon2`: Branch `master`, ebenfalls revisionsfixiert. `LICENSE` erlaubt ausdrücklich `CC0-1.0 OR Apache-2.0`. Für die Bewertung kann Apache-2.0 gewählt werden. Auch `Argon2Swift/Sources/Argon2/LICENSE` enthält diesen dualen C-Lizenztext.
 - **Geschlossener Lizenzbefund (20.11.2026): eingebettetes BoringSSL in `swift-nio-ssl`.** Der Befund unten galt für `swift-nio-ssl` 2.37.5 (BoringSSL `817ab07e…`); der Pin ist seit dem Dependabot-Bündel `deps/2026-11-13` **2.37.6** mit BoringSSL `8eb25be6fa18d475291122887a7bccd3762ff236` (Apache-2.0, 0 Dateien mit OpenSSL-Altlizenz, siehe Abschnitt „Stand 20.11.2026“ unter „Lösungswege“). Ursprünglicher Befund, für 2.37.5 weiterhin zutreffend: Die Hauptlizenz Apache-2.0 deckt keine pauschale Freigabe aller eingebetteten Quellen ab. `NOTICE.txt` nennt ISC und OpenSSL; `Sources/CNIOBoringSSL/crypto/crypto.cc` enthält ISC-Bedingungen, `Sources/CNIOBoringSSL/include/CNIOBoringSSL_base.h` verweist ausdrücklich auf die OpenSSL-Lizenz. Im Checkout fehlt eine separate BoringSSL-LICENSE-Datei. Die alte `OpenSSL`-Lizenz ist laut [GNU-Lizenzübersicht](https://www.gnu.org/licenses/license-list.html#OpenSSL) GPL-inkompatibel. Daher **keine vollständige AGPL-3.0-only-Veröffentlichungsfreigabe** aus diesem Inventar ableiten: genaue Lizenzabdeckung und eventuell erforderliche Ausnahme durch Rechteinhaber vor Release klären. C3 ändert die bestehende Projektlizenz nicht; NIOSSL war bereits transitiv enthalten. **Stand L3 (überholt):** das Upstream-`main` enthielt damals schon eine BoringSSL-Revision ohne diese Altlizenz; sie steckt inzwischen im Release 2.37.6.
