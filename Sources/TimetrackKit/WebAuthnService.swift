@@ -1,7 +1,7 @@
 import Vapor
 import Fluent
 import WebAuthn
-@preconcurrency import SwiftCBOR
+import CBOR
 
 extension AuthService {
     func requireSameOriginClient(_ bytes: [UInt8]) throws {
@@ -47,7 +47,7 @@ extension AuthService {
         } catch { throw APIError.invalid }
         // The library verifies the attestation; additionally bind its credential ID to the envelope.
         // Upstream beta exposes only the envelope ID in Credential, not the attested ID.
-        guard let attestation = try? CBOR.decode(proof.credential.attestationResponse.attestationObject, options: CBOROptions(maximumDepth: 16)),
+        guard let attestation = try? CBOR.decode(proof.credential.attestationResponse.attestationObject, options: CBORDecodingOptions(maximumDepth: 16)),
               case .byteString(let data) = attestation["authData"], data.count >= 55 else { throw APIError.invalid }
         let length = Int(data[53]) * 256 + Int(data[54])
         guard data.count >= 55 + length, Array(data[55..<(55 + length)]) == proof.credential.rawID else { throw APIError.invalid }
