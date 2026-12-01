@@ -13,7 +13,9 @@ let package = Package(
         .package(url: "https://github.com/vapor/fluent-sqlite-driver.git", from: "4.0.0"),
         .package(url: "https://github.com/swift-server/webauthn-swift.git", from: "1.0.0-beta.1"),
         .package(url: "https://github.com/tmthecoder/Argon2Swift.git", branch: "main"),
-        .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.19")
+        .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.19"),
+        // Imported directly by WebAuthnService; webauthn-swift 1.0.0-beta.4 switched to this package (module CBOR).
+        .package(url: "https://github.com/brokenhandsio/swift-cbor.git", from: "1.0.0-rc.1")
     ],
     targets: [
         .target(name: "TimetrackKit", dependencies: [
@@ -26,6 +28,7 @@ let package = Package(
             .product(name: "FluentMySQLDriver", package: "fluent-mysql-driver"),
             .product(name: "FluentSQLiteDriver", package: "fluent-sqlite-driver"),
             .product(name: "WebAuthn", package: "webauthn-swift"),
+            .product(name: "CBOR", package: "swift-cbor"),
             .product(name: "Argon2Swift", package: "Argon2Swift"),
             .product(name: "ZIPFoundation", package: "ZIPFoundation")
         ], resources: [.copy("Resources/RecoveryMail.de.json")]),
