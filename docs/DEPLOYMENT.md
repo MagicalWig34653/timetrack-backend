@@ -94,7 +94,7 @@ Für einen Manager, auf dem schon ein Stack läuft und das Verzeichnis von Hand 
 | APNs (`APNS_*`, Secret `tt_apns_private_key`) | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_IDS` in der `.env`; das Secret existiert schon (Schlüssel) |
 | SMTP (E-Mail-Wiederherstellung) | `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS`, `SMTP_FROM`, `SMTP_FROM_NAME`, `SMTP_USER` in der `.env`; Secret `tt_smtp_password` |
 | OIDC | `OIDC_*` in der `.env`; Secret `tt_oidc_client_secret` |
-| `TRUSTED_PROXY_*`, `PWA_CSP_MODE`, `DB_*`, `PUBLISHED_PORT`, `BACKEND_REPLICAS`, `BACKEND_PLACEMENT`, `APPLE_APP_IDS`, `SESSION_*`, `PUSH_ALLOWED_HOSTS`, `MODULES_DISABLED`, Wartungs- und Aufbewahrungswerte | nur `.env` (Liste: `.env.example`) |
+| `TRUSTED_PROXY_*`, `PWA_CSP_MODE`, `DB_*`, `PUBLISHED_PORT`, `BACKEND_REPLICAS`, `BACKEND_PLACEMENT`, `PLACEMENT_CONSTRAINT_1..3`, `PLACEMENT_SPREAD`, `PINNED_NODE`/`PINNED_REPLICAS` (Dienst `backend-pinned`), `EXCLUDE_LABEL`, `APPLE_APP_IDS`, `SESSION_*`, `PUSH_ALLOWED_HOSTS`, `MODULES_DISABLED`, Wartungs- und Aufbewahrungswerte | nur `.env` (Liste: `.env.example`) |
 | Schalter je Funktion | `SMTP_ENABLED`, `OIDC_ENABLED`, `APNS_ENABLED`, `WEB_PUSH_ENABLED`, `APPLE_APP_IDS_ENABLED`: `true`, `false` oder leer (automatisch) |
 | Lokales Dateispeicher-Volume | Overlay (`override.example.yaml`), dazu `BACKEND_PLACEMENT` auf einen Knoten |
 | Eigene Netzwerke (`networks:`), zusätzliche Labels, andere Ressourcenlimits, Variablen, die `stack.yaml` nicht kennt | Overlay |
