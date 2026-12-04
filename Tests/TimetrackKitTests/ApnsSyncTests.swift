@@ -111,7 +111,8 @@ extension AuthTests {
 
     func testSyncCoordinatorDebounceAndErrorLogging() async throws {
         let sent = Locked<[(UUID, UUID?)]>([])
-        let coordinator = ApnsSyncCoordinator(timing: .init(debounce: 0.1, minInterval: 0.3), logger: Logger(label: "test")) { account, excluded in
+        // Debounce far above the 50 ms gaps below: on a saturated machine a 50 ms sleep can take well over 100 ms (validation 04.12.2026).
+        let coordinator = ApnsSyncCoordinator(timing: .init(debounce: 1.0, minInterval: 0.3), logger: Logger(label: "test")) { account, excluded in
             sent.withLock { $0.append((account, excluded)) }
         }
         let one = UUID(), two = UUID(), phone = UUID()
