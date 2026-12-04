@@ -54,3 +54,10 @@ Warum eine Verbindung dort still verworfen wurde, ist aus dem Log nicht ableitba
 2. Vor dem Neustart sichern: `SHOW FULL PROCESSLIST;` und `SELECT * FROM information_schema.INNODB_TRX;` auf der Datenbank. Gesucht: Verbindungen des Backend-Benutzers im Zustand `Sleep` mit sehr hoher `Time` (tote Verbindung des alten Tasks) oder eine Transaktion, die `auth_lock` hält (`trx_started` alt, `trx_state` `RUNNING`, andere Zeilen `LOCK WAIT`). Beides entscheidet zwischen „tote Verbindung“ und „Sperre“.
 3. Backend-Log: `database keep-alive ping failed (event loop N)` zeigt, welche Loops betroffen sind; wenige Loops betroffen = tote Verbindung, alle gleichzeitig = Datenbank/Sperre.
 4. `DB_KEEPALIVE_SECONDS` nicht auf 0 setzen. `TRUSTED_PROXY_CIDRS=10.0.0.0/8` ist nur ein Hinweis (SEC-B) und steht mit dem Pool in keinem Zusammenhang.
+
+## Nachprüfung 04.12.2026 (Karte B16960EF, Auftrag f-b4b10b51)
+
+- Der Fix liegt seit `4b42364` auf main. `PoolHealth.swift`, `DatabaseKeepAlive` und `PoolStressTests.swift` sind seitdem unverändert, geprüft mit `git log 4b42364..HEAD` auf diesen Pfaden. Die Ursache bleibt wie oben beschrieben: eine still verworfene Verbindung blockiert den Pool ihres Loops, und `/ready` prüfte nur einen Loop. Ein zweiter Fix kommt nicht dazu (`docs/entscheidungen.md`).
+- CI auf main `39bda23` (Lauf 47141353962): Der MariaDB-Job (Linux, `swift:6.3-noble`, MariaDB 12.3) führt `testPoolStressWithOneConnectionPerLoop` aus und meldet `POOLSTRESS loops=4 elapsed=3s failures=[:]`. Alle Jobs sind grün.
+- Restbefund: `testReadinessReportsBlackholedPoolConnections` und `testKeepAliveReplacesBlackholedIdleConnections` werden überall übersprungen, auch in CI. Ihr Gerüst (socat auf 3307, `/work/freeze.sh`) liegt nicht im Repository. Folgekarte „Black-Hole-Pooltests reproduzierbar machen“.
+- Branch `pool-fix` und Worktree `../timetrack-backend-wt/pool-fix` gibt es nicht mehr, weder lokal noch auf origin.
