@@ -1,5 +1,7 @@
 # Aktueller Projektstand
 
+**DEPENDABOT-CI (04.12.2026, geprüft auf `main` 39bda23):** Die roten Dependabot-Läufe (SwiftCBOR-Linkfehler auf #23, Pages-Build mit Redocly 2 auf #20) sind seit 01./02.12. behoben (`bd9593e` swift-cbor direkt deklariert, `6557608` Redocly-2-Flags); #25 und #20 gemergt, keine offenen Dependabot-PRs, CI/Pages/CodeQL/Docker auf `main` grün. Kurze Wartungsentscheidungen jetzt in `docs/entscheidungen.md`.
+
 **SWARM-PLACEMENT (03.12.2026, auf `main`, 7b5c94d):** `update.sh` 2.4.0 zu den Platzierungs-ENVs aus 8665ddb: Driftprüfung vergleicht Platzierung des Backends (Constraints, Spread) und von `backend-pinned` (Replikazahl, Constraints, Vorhandensein); Update und Rollback ziehen `backend-pinned` auf dasselbe Image, `--status` meldet Abweichungen; `PINNED_*`, `EXCLUDE_LABEL`, `PLACEMENT_*` werden vor dem Deploy geprüft (leer = nicht gesetzt). `scripts/test-update.sh` 97/97 (gegen 2.3.0: 18 rot), Shellcheck und `check-all.sh --fast` grün. Kein echter Swarm getestet.
 
 **XLSX-SHEETS (07.11.2026, Branch `xlsx-sheet-limit`, Integration offen):** XLSX-Import begrenzt `<sheet>`-Elemente auf 256 (`too_many_sheets`, 400) und liest `workbook.xml`, Relationships, `sharedStrings.xml`, `styles.xml` sowie jedes Blatt je Paket nur einmal (Cache in `XLSXPackage`); die Formaterkennung (`WorktimeWorkbook.detects`/`parse`) skaliert damit nicht mehr mit der Blattanzahl unter der globalen `auth_lock`. Verhalten gültiger Arbeitsmappen unverändert, kein Vertrags-/Migrationswechsel. Details und Tests: [XLSX-SHEETS](handoffs/XLSX-SHEETS.md).

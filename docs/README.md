@@ -14,7 +14,7 @@ Stand: 17.10.2026. Jede Information hat genau eine maßgebliche Datei; andere Da
 | Was ist tatsächlich gebaut, geprüft, offen? | [STATUS.md](STATUS.md) |
 | Welche Pakete gab es/gibt es, wer, mit welchem Ergebnis? | [ARBEITSPLAN.md](ARBEITSPLAN.md), Belege je Paket in [handoffs/](handoffs/) |
 | Was ist gefordert (bestätigt vs. Vorschlag)? | [KONZEPT.md](KONZEPT.md) |
-| Wie ist es technisch aufgebaut und entschieden? | [ARCHITEKTUR.md](ARCHITEKTUR.md) und [decisions/](decisions/) (ADR-Index unten) |
+| Wie ist es technisch aufgebaut und entschieden? | [ARCHITEKTUR.md](ARCHITEKTUR.md) und [decisions/](decisions/) (ADR-Index unten); kurze Wartungsentscheidungen in [entscheidungen.md](entscheidungen.md) |
 | In welchen Etappen, mit welcher Abnahme? | [UMSETZUNG.md](UMSETZUNG.md) |
 | API (Pfade, Felder, Fehler) | [../contracts/openapi.yaml](../contracts/openapi.yaml), Version im Kopf der Datei |
 | Wie starte/teste ich lokal? | [../EINRICHTUNG.md](../EINRICHTUNG.md) |
