@@ -181,7 +181,10 @@ extension AuthTests {
             XCTAssertTrue(unfolded.contains("SUMMARY:2. Weihnachtstag"))
             // Only the owning account's data: no notes, nothing of the other account.
             XCTAssertFalse(unfolded.contains("alpha-private-note")); XCTAssertFalse(unfolded.contains("bravo-private-note"))
-            XCTAssertFalse(unfolded.contains("Bravo")); XCTAssertFalse(unfolded.contains(compact(berlinToday(offset: 20)) + "\r\n"))
+            // The other account's absence by its event lines, not by its bare date: a public holiday of the own feed may fall on the same
+            // day (today + 20 = 25.12. on 05.12., the test failed on that date).
+            let foreignAbsence = "DTSTART;VALUE=DATE:\(compact(berlinToday(offset: 20)))\r\nDTEND;VALUE=DATE:\(compact(berlinToday(offset: 21)))\r\nSUMMARY:Urlaub"
+            XCTAssertFalse(unfolded.contains("Bravo")); XCTAssertFalse(unfolded.contains(foreignAbsence))
             // Default content has neither plan nor tracked time.
             XCTAssertFalse(unfolded.contains("SUMMARY:Plan:")); XCTAssertFalse(unfolded.contains("SUMMARY:Erfasst:"))
             // Window: nothing older than 60 days or beyond 400 days.
