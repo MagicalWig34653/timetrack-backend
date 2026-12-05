@@ -135,6 +135,34 @@ docker build --target build .
 Die Datenbank muss vor dem Lauf existieren; der Anlege-Befehl ist aus `compose.yaml` abgeleitet und nicht erneut
 ausgeführt (die Handoffs C18/C19 legen die Datenbank manuell an und löschen sie danach). Letzter dokumentierter
 Lauf des Leads: 193 Tests, 0 Fehler, mit frischer MariaDB-Testdatenbank 0 übersprungen (`docs/STATUS.md`).
+
+#### Black-Hole-Pooltests (still verworfene DB-Verbindungen, Handoff POOL-FIX)
+
+`testReadinessReportsBlackholedPoolConnections` und `testKeepAliveReplacesBlackholedIdleConnections`
+(`Tests/TimetrackKitTests/PoolStressTests.swift`) werden ohne `POOL_PROXY=1`, socat und `/work/freeze.sh` übersprungen,
+auch in CI. Ein Befehl führt beide wirklich aus:
+
+```sh
+~/Development/orchestrator/tools/sparsam scripts/pool-blackhole-test.sh    # ohne Orchestrator: scripts/pool-blackhole-test.sh
+KEEP_BUILD_VOLUME=1 scripts/pool-blackhole-test.sh                         # Build-Volume behalten (schnellere Wiederholung)
+```
+
+- Eigene Container und Namen: MariaDB 12.3 (`timetrack-blackhole-db`, tmpfs, Einmalpasswort), Testcontainer
+  `swift:6.3-noble` (`timetrack-blackhole-swift`), Netzwerk `timetrack-blackhole`, Build-Volume `timetrack-blackhole-build`.
+  Die Entwicklungs-DB und das Host-`.build` bleiben unberührt; alles wird am Ende entfernt (das Volume nur ohne `KEEP_BUILD_VOLUME=1`).
+- Im Testcontainer: `socat` auf `127.0.0.1:3307` → MariaDB (mit `fork`, ein Kindprozess je Verbindung),
+  `scripts/pool-blackhole-freeze.sh` als `/work/freeze.sh`. Der Test ruft `freeze.sh 2` auf; das Skript hält die zwei ältesten
+  socat-Kindprozesse per SIGSTOP an. Die TCP-Verbindung bleibt offen, ohne RST/FIN, wie ein von Firewall/NAT/IPVS verworfener Fluss.
+- Exit 0 nur, wenn beide Tests gelaufen und grün sind; ein übersprungener Test zählt als Fehler. Ausgabe endet mit
+  `PASS`/`FAIL` je Test und den `POOLSTRESS`-Zeilen.
+- Kaltbuild im Container: mehrere Minuten (Colima mit 2 CPUs), gebaut mit `--jobs 1 -Xswiftc -disable-batch-mode`.
+- **Speicher:** Der Testbuild braucht mehr freien Speicher in der Colima-VM als die etwa 1 GiB, die am 05.12.2026 neben
+  den anderen Projekt-Datenbanken frei waren (vier Läufe mit Signal 9 abgebrochen, zuletzt kurz vor dem Link). Abhilfe: VM mit
+  mehr Speicher starten (`colima start --memory 8`; der Neustart trifft alle laufenden Container, daher nur nach Absprache).
+  Freien Speicher prüfen: `colima ssh -- free -m`. Mit `KEEP_BUILD_VOLUME=1` setzt ein abgebrochener Build beim nächsten Lauf fort.
+- CI: Der MariaDB-Job (`ci.yml`, Schritt „Black-hole pool tests“) installiert socat per apt, setzt `POOL_PROXY=1`, legt `freeze.sh` nach `/work/freeze.sh` und prüft im Log, dass beide Tests *passed* (nicht skipped) sind (Entscheidung Lino, Frage FC42EBEF, Karte 097736CB).
+- Prüfstand 05.12.2026: In der CI (Lauf 47503980055) laufen beide Tests und sind *passed* (Readiness: brokenRequests=8, ready503=24; Keep-Alive: 24/24 ok). Lokal wegen Colima-Speicher weiter nicht gelaufen. `freeze.sh` überspringt bereits gestoppte Kinder, sonst friert der zweite Test die Verbindungen des ersten ein.
+
 ### Vertragstest (OpenAPI)
 
 `swift test` enthält Tests unter `Tests/TimetrackKitTests/Contract/`: Routenabgleich Implementierung ↔ `contracts/openapi.yaml` und Antwortformen
