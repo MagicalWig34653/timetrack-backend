@@ -161,7 +161,7 @@ KEEP_BUILD_VOLUME=1 scripts/pool-blackhole-test.sh                         # Bui
   mehr Speicher starten (`colima start --memory 8`; der Neustart trifft alle laufenden Container, daher nur nach Absprache).
   Freien Speicher prüfen: `colima ssh -- free -m`. Mit `KEEP_BUILD_VOLUME=1` setzt ein abgebrochener Build beim nächsten Lauf fort.
 - CI: Der MariaDB-Job (`ci.yml`, Schritt „Black-hole pool tests“) installiert socat per apt, setzt `POOL_PROXY=1`, legt `freeze.sh` nach `/work/freeze.sh` und prüft im Log, dass beide Tests *passed* (nicht skipped) sind (Entscheidung Lino, Frage FC42EBEF, Karte 097736CB).
-- Prüfstand 05.12.2026: Skript und `freeze.sh` eingecheckt, beide Tests mangels Speicher noch nicht damit ausgeführt.
+- Prüfstand 05.12.2026: In der CI (Lauf 47503980055) laufen beide Tests und sind *passed* (Readiness: brokenRequests=8, ready503=24; Keep-Alive: 24/24 ok). Lokal wegen Colima-Speicher weiter nicht gelaufen. `freeze.sh` überspringt bereits gestoppte Kinder, sonst friert der zweite Test die Verbindungen des ersten ein.
 
 ### Vertragstest (OpenAPI)
 
