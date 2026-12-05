@@ -84,6 +84,7 @@ jobs:
       - name: Black-hole pool tests (socat proxy, POOL_PROXY=1)
         env:
           POOL_PROXY: "1"
+        shell: bash # the container default is sh (dash), which has no pipefail
         run: |
           apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat
           mkdir -p /work && install -m 0755 scripts/pool-blackhole-freeze.sh /work/freeze.sh
