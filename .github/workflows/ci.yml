@@ -78,6 +78,25 @@ jobs:
             swift-6.3-${{ runner.os }}-
       - name: Test against MariaDB (includes the SQLite variants)
         run: swift test --build-system native
+      # Black-hole pool tests (handoff POOL-FIX): socat proxies 127.0.0.1:3307 -> MariaDB, freeze.sh stops socat
+      # children with SIGSTOP (connection open, no RST/FIN). Skipped in the step above (no POOL_PROXY); here they
+      # must run and pass. Local equivalent: scripts/pool-blackhole-test.sh.
+      - name: Black-hole pool tests (socat proxy, POOL_PROXY=1)
+        env:
+          POOL_PROXY: "1"
+        run: |
+          apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq socat
+          mkdir -p /work && install -m 0755 scripts/pool-blackhole-freeze.sh /work/freeze.sh
+          socat TCP-LISTEN:3307,bind=127.0.0.1,reuseaddr,fork TCP:mariadb:3306 &
+          echo $! > /tmp/socat-listener.pid
+          set -o pipefail
+          swift test --build-system native \
+            --filter 'testReadinessReportsBlackholedPoolConnections|testKeepAliveReplacesBlackholedIdleConnections' \
+            2>&1 | tee blackhole.log
+          for t in testReadinessReportsBlackholedPoolConnections testKeepAliveReplacesBlackholedIdleConnections; do
+            grep -Eq "Test Case '[^']*${t}\]?' passed" blackhole.log || { echo "::error::$t did not run and pass (skipped?)"; exit 1; }
+            echo "PASSED (not skipped): $t"
+          done
 
   contract:
     name: Contract checks
