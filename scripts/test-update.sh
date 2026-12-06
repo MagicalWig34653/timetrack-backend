@@ -4,7 +4,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 SRC="$PWD/deploy/swarm"
-ROOT="$(mktemp -d)"; trap 'rm -rf "$ROOT"' EXIT
+PWD_ROOT="$PWD"; REAL_CURL="$(command -v curl)"; export REAL_CURL
+ROOT="$(mktemp -d)"; export REGISTRY_DIR="$ROOT/registry"; trap 'rm -rf "$ROOT"' EXIT
 FAILS=0; N=0
 
 OLD_IMAGE="ghcr.io/example/timetrack-backend:sha-aaaaaaa"
@@ -12,6 +13,20 @@ NEW_TAG="sha-4b42364"
 NEW_IMAGE="ghcr.io/example/timetrack-backend:${NEW_TAG}"
 
 mkdir -p "$ROOT/bin"
+cat > "$ROOT/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+# Fake ghcr.io for the "Was ist neu" tests: serves $REGISTRY_DIR (token, m-<tag> manifests, b-<digest> config blobs);
+# anything unknown fails like curl -f (no network in these tests). Other URLs (file://) go to the real curl.
+url=""; for a in "$@"; do case "$a" in https://ghcr.io/*) url="$a" ;; esac; done
+if [ -z "$url" ]; then exec "$REAL_CURL" "$@"; fi
+case "$url" in
+  https://ghcr.io/token*) echo '{"token":"t"}' ;;
+  */manifests/*) f="$REGISTRY_DIR/m-${url##*/manifests/}"; [ -f "$f" ] && cat "$f" || exit 22 ;;
+  */blobs/*) f="$REGISTRY_DIR/b-${url##*/blobs/}"; [ -f "$f" ] && cat "$f" || exit 22 ;;
+  *) exit 22 ;;
+esac
+STUB
+chmod +x "$ROOT/bin/curl"
 cat > "$ROOT/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 # Fake Swarm. State lives in $ST: migrate_exists (0/1), tasks (ids), mode (done|hang|fail), ustate.
@@ -52,7 +67,7 @@ if [ "$1 $2" = "service inspect" ]; then
     exit 0
   fi
   case "$args" in
-    *ContainerSpec.Image*) echo "ghcr.io/example/timetrack-backend:sha-aaaaaaa@sha256:0123456789abcdef" ;;
+    *ContainerSpec.Image*) cat "$ST/live_image" 2>/dev/null || echo "ghcr.io/example/timetrack-backend:sha-aaaaaaa@sha256:0123456789abcdef" ;;
     *Replicated.Replicas*) echo 2 ;;
     *UpdateStatus.State*) cat "$ST/ustate" 2>/dev/null || echo completed ;;
     *UpdateStatus.Message*) echo "update paused" ;;
@@ -584,6 +599,78 @@ YAML
   check "normalized YAML: empty differs from unset and secret mode drift is detected" "$([ "$RC" = 1 ] && has 'UNSET' && has 'Secret-Zuordnungen' && echo 0 || echo 1)" "$OUT"
 
 fi
+
+# 20. "Was ist neu": the change list in the image label (written by scripts/image-changes.sh, like the CI does) is shown
+# between the running and the new revision before the confirmation. A fake ghcr.io (the curl stub) serves the images.
+REG="$ROOT/registry"; mkdir -p "$REG"
+repo="$ROOT/changes-repo"; mkdir -p "$repo"
+g() { git -C "$repo" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@" >/dev/null; }
+cn=0
+commit() { # commit FILE SUBJECT [BODY]
+  cn=$((cn + 1)); mkdir -p "$repo/$(dirname "$1")"; echo "$cn" >> "$repo/$1"; g add -A
+  GIT_AUTHOR_DATE="2026-12-0${cn}T10:00:00Z" GIT_COMMITTER_DATE="2026-12-0${cn}T10:00:00Z" g commit -q -m "$2" ${3:+-m "$3"}
+}
+g init -q -b main
+commit Sources/a.swift "Ancient change before the running image"
+commit Sources/b.swift "Running image change"
+old_rev="$(git -C "$repo" rev-parse HEAD)"
+commit Tests/c.swift "Cover the export with a test"
+commit docs/STATUS.md "docs: status [skip ci]"
+commit Sources/d.swift "Show the export button" "Neu: Export als CSV im Projektmenü
+Neu: Export merkt sich das letzte Format"
+g checkout -q -b side
+commit Sources/e.swift "Fix the date parser for leap years"
+g checkout -q main
+GIT_AUTHOR_DATE="2026-12-08T10:00:00Z" GIT_COMMITTER_DATE="2026-12-08T10:00:00Z" g merge -q --no-ff side -m "Merge branch 'side'"
+new_rev="$(git -C "$repo" rev-parse HEAD)"
+(cd "$repo" && bash "$PWD_ROOT/scripts/image-changes.sh" --label) > "$ROOT/changes.label" 2>"$ROOT/changes.err"
+check "image-changes.sh --label: one base64 line" "$([[ "$(cat "$ROOT/changes.label" 2>/dev/null)" =~ ^[A-Za-z0-9+/=]+$ ]] && echo 0 || echo 1)" "$(cat "$ROOT/changes.err")"
+
+publish() { # publish TAG HEX REVISION [LABEL_VALUE_FILE]: manifest + config blob with the labels
+  local labels="\"org.opencontainers.image.revision\":\"$3\""
+  [ -z "${4:-}" ] || labels="$labels,\"dev.timetrack.changes\":\"$(cat "$4")\""
+  printf '{"schemaVersion":2,"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:%s","size":1},"layers":[]}' "$2" > "$REG/m-$1"
+  printf '{"architecture":"amd64","config":{"Labels":{%s}}}' "$labels" > "$REG/b-sha256:$2"
+}
+hexa=$(printf 'a%.0s' $(seq 64)); hexb=$(printf 'b%.0s' $(seq 64))
+publish "sha-${old_rev:0:7}" "$hexa" "$old_rev"
+publish "sha-${new_rev:0:7}" "$hexb" "$new_rev" "$ROOT/changes.label"
+whats_case() { # whats_case NAME RUNNING_TAG ARGS...: sandbox whose .env runs RUNNING_TAG
+  local name="$1" running="$2"; shift 2
+  new_case "$name" 1
+  printf 'TIMETRACK_IMAGE=ghcr.io/example/timetrack-backend:%s\nPUBLIC_BASE_URL=file://%s/web\n' "$running" "$D" > "$D/app/.env"
+  echo "ghcr.io/example/timetrack-backend:${running}@sha256:0123456789abcdef" > "$ST/live_image"
+  run_case "$@"
+}
+whats_case whats "sha-${old_rev:0:7}" --dry-run --tag "sha-${new_rev:0:7}"
+check "was ist neu: entries since the running revision, before the dry-run summary" "$([ "$RC" = 0 ] && has 'Was ist neu' && has '- Export als CSV im Projektmenü' && has '- Export merkt sich das letzte Format' \
+  && has '- Fix the date parser for leap years' && ! has 'Running image change' && ! has 'Ancient change' && ! has 'Cover the export' && ! has 'docs: status' \
+  && [ "$(printf '%s\n' "$OUT" | grep -nF 'Was ist neu' | head -1 | cut -d: -f1)" -lt "$(printf '%s\n' "$OUT" | grep -nF 'Trockenlauf' | head -1 | cut -d: -f1)" ] && echo 0 || echo 1)" "$OUT"
+
+whats_case whatsyes "sha-${old_rev:0:7}" --yes --tag "sha-${new_rev:0:7}"
+check "was ist neu: the real update shows the list before the confirmation step" "$([ "$RC" = 0 ] && has '- Export als CSV im Projektmenü' \
+  && [ "$(printf '%s\n' "$OUT" | grep -nF -- '- Export als CSV' | head -1 | cut -d: -f1)" -lt "$(printf '%s\n' "$OUT" | grep -nF 'Bestätigen' | head -1 | cut -d: -f1)" ] && echo 0 || echo 1)" "$OUT"
+
+# The running image has no revision label (old build): the commit comes from its sha- tag.
+publish "sha-${old_rev:0:7}" "$hexa" ""
+whats_case whatstag "sha-${old_rev:0:7}" --dry-run --tag "sha-${new_rev:0:7}"
+check "was ist neu: running revision from the sha- tag when the label is missing" "$([ "$RC" = 0 ] && has '- Fix the date parser for leap years' && ! has 'Running image change' && echo 0 || echo 1)" "$OUT"
+publish "sha-${old_rev:0:7}" "$hexa" "$old_rev"
+
+# The running revision is older than the list: say so and show the newest entries.
+(cd "$repo" && bash "$PWD_ROOT/scripts/image-changes.sh" --max 2 --label) > "$ROOT/changes-short.label"
+publish "sha-${new_rev:0:7}" "$hexb" "$new_rev" "$ROOT/changes-short.label"
+whats_case whatsold "sha-${old_rev:0:7}" --dry-run --tag "sha-${new_rev:0:7}"
+check "was ist neu: running revision older than the list gives a hint and the newest entries" "$([ "$RC" = 0 ] && has 'nicht in der Liste' && has '- Fix the date parser for leap years' && echo 0 || echo 1)" "$OUT"
+
+# New image without a list: hint, the update goes on.
+publish "sha-${new_rev:0:7}" "$hexb" "$new_rev"
+whats_case whatsnone "sha-${old_rev:0:7}" --dry-run --tag "sha-${new_rev:0:7}"
+check "was ist neu: image without a list gives a hint, the dry run goes on" "$([ "$RC" = 0 ] && has 'keine Änderungsliste im Image' && has 'Trockenlauf' && echo 0 || echo 1)" "$OUT"
+
+# Same tag (already current): no list.
+whats_case whatssame "sha-${new_rev:0:7}" --dry-run --tag "sha-${new_rev:0:7}"
+check "was ist neu: nothing shown when the tag does not change" "$([ "$RC" = 0 ] && ! has 'Was ist neu' && echo 0 || echo 1)" "$OUT"
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "test-update: all $N checks passed"; else echo "test-update: $FAILS of $N checks FAILED"; exit 1; fi

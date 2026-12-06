@@ -8,7 +8,7 @@
 # Language: code and comments are English, all output for the operator is German.
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.4.0"
+SCRIPT_VERSION="2.5.0"
 SCRIPT_PATH="${BASH_SOURCE[0]}"
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 
@@ -239,9 +239,9 @@ digest_of() {
   curlb -fsSI -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" "https://ghcr.io/v2/${REPO}/manifests/$1" 2>/dev/null \
     | tr -d '\r' | awk 'tolower($1)=="docker-content-digest:" {print $2}'
 }
-# Prints the value of one image label of a tag (empty when missing).
-label_of() {
-  local name="$2" index manifest config
+# Prints the config blob (JSON with the labels) of a tag; fails when the tag or a registry call is missing.
+image_config_of() {
+  local index manifest config
   index="$(curlb -fsS -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" "https://ghcr.io/v2/${REPO}/manifests/$1")" || return 1
   # An index lists platform manifests (plus attestations); a plain manifest has its own config.
   manifest="$(printf '%s' "$index" | tr -d '\n ' | grep -o '"digest":"sha256:[0-9a-f]*","size":[0-9]*,"platform":{"architecture":"\(amd64\|arm64\)"' | head -1 | grep -o 'sha256:[0-9a-f]*' || true)"
@@ -250,8 +250,11 @@ label_of() {
   fi
   config="$(printf '%s' "$index" | tr -d '\n ' | grep -o '"config":{[^}]*}' | grep -o 'sha256:[0-9a-f]*' | head -1 || true)"
   [ -n "$config" ] || return 1
-  curlb -fsSL -H "Authorization: Bearer $TOKEN" "https://ghcr.io/v2/${REPO}/blobs/${config}" \
-    | grep -o "\"${name}\":\"[0-9a-f]*\"" | head -1 | sed 's/.*:"\([0-9a-f]*\)"/\1/' || true
+  curlb -fsSL -H "Authorization: Bearer $TOKEN" "https://ghcr.io/v2/${REPO}/blobs/${config}"
+}
+# Prints the value of one hex image label of a tag (empty when missing).
+label_of() {
+  image_config_of "$1" | grep -o "\"$2\":\"[0-9a-f]*\"" | head -1 | sed 's/.*:"\([0-9a-f]*\)"/\1/' || true
 }
 revision_of() { label_of "$1" org.opencontainers.image.revision; }
 
@@ -292,6 +295,53 @@ find_newest_tag() {
 }
 
 # ---- self update (from the source-free deploy branch) --------------------------------------------------------------------
+# ---- what is new (template for the sibling projects: docs/UPDATE.md) -----------------------------------------------------
+# The CI puts the change list (scripts/image-changes.sh --label: gzip + base64) into the image label dev.timetrack.changes.
+# Pure text helpers: changes_from_config CONFIG_JSON prints the list (fails without one), print_changes LIST REVISION
+# prints the bullets of all commits after REVISION (newest first, at most CHANGES_SHOW_MAX).
+CHANGES_LABEL="${CHANGES_LABEL:-dev.timetrack.changes}"
+CHANGES_SHOW_MAX="${CHANGES_SHOW_MAX:-40}"
+changes_from_config() {
+  local value
+  value="$(printf '%s' "$1" | tr -d '\n ' | grep -o "\"${CHANGES_LABEL//./\\.}\":\"[A-Za-z0-9+/=]*\"" | head -n 1 | sed 's/.*:"\(.*\)"$/\1/' || true)"
+  [ -n "$value" ] || return 1
+  printf '%s' "$value" | base64 -d 2>/dev/null | gzip -dc 2>/dev/null | grep -q '^# ' || return 1
+  printf '%s' "$value" | base64 -d | gzip -dc
+}
+print_changes() {
+  printf '%s\n' "$1" | awk -v cur="$2" -v max="$CHANGES_SHOW_MAX" '
+    function hit(s) { return cur != "" && index(s, cur) == 1 }
+    /^## [0-9a-f]+ / { if (hit($2)) { found = 1; exit } sha = substr($2, 1, 7); next }
+    /^<!-- skip [0-9a-f]+ -->/ { if (hit($3)) { found = 1; exit } next }
+    /^- / { total++; if (total <= max) line[total] = "  " $0 " (" sha ")"; next }
+    END {
+      if (cur == "") print "  Laufende Revision unbekannt; hier die neuesten Einträge der Liste:"
+      else if (!found) print "  Laufende Revision " substr(cur, 1, 7) " steht nicht in der Liste (älter als die Liste); hier die neuesten Einträge:"
+      if (total == 0) { print "  - keine für Nutzer sichtbaren Änderungen (nur Tests, CI, Doku oder Merges)"; exit }
+      for (i = 1; i <= total && i <= max; i++) print line[i]
+      if (total > max) print "  - … und " (total - max) " weitere"
+    }'
+}
+# Shows the entries between the running and the new image before anything is asked or changed. The running image is the
+# live service image when docker can tell, else the one in .env; its commit comes from its revision label, else its
+# sha- tag. A missing list never stops the update.
+show_whats_new() {
+  local config list running="" from live
+  live="$(svc_field "$BACKEND" '{{.Spec.TaskTemplate.ContainerSpec.Image}}' 2>/dev/null | sed 's/@sha256:.*//' || true)"
+  from="${live:-$CURRENT_IMAGE}"; from="${from##*:}"
+  [ "$from" != "$TAG" ] || return 0
+  [ -n "${TOKEN:-}" ] || TOKEN="$(registry_token 2>/dev/null || true)"
+  config="$(image_config_of "$TAG" 2>/dev/null || true)"
+  if ! list="$(changes_from_config "$config")"; then
+    echo "Was ist neu: keine Änderungsliste im Image ${NEW_IMAGE} (das Update geht trotzdem weiter)."
+    return 0
+  fi
+  running="$(printf '%s' "$(image_config_of "$from" 2>/dev/null || true)" | grep -o '"org.opencontainers.image.revision":"[0-9a-f]*"' | head -1 | sed 's/.*:"\([0-9a-f]*\)"/\1/' || true)"
+  if [ -z "$running" ] && [[ "$from" =~ ^sha-[0-9a-f]{7,40}$ ]]; then running="${from#sha-}"; fi
+  echo "Was ist neu (${from} -> ${TAG}):"
+  print_changes "$list" "$running"
+}
+
 sha_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 script_url() {
   if [ -n "$SCRIPT_URL" ]; then printf '%s' "$SCRIPT_URL"
@@ -809,6 +859,9 @@ do_update() {
   echo "Env-Datei: ${ENV_FILE}"
   echo "Aktuell:   ${CURRENT_IMAGE}"
   echo "Neu:       ${NEW_IMAGE}"
+  echo
+  show_whats_new || echo "Was ist neu: keine Änderungsliste im Image ${NEW_IMAGE} (das Update geht trotzdem weiter)."
+  echo
   if [ "$DRY" = 1 ]; then
     if command -v docker >/dev/null 2>&1 && dk info >/dev/null 2>&1; then
       preflight_services
