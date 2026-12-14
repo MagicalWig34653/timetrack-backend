@@ -2,14 +2,14 @@
 # existing server outside this stack (DB_HOST). Step-by-step guide (German): docs/DEPLOYMENT.md.
 #
 # Normal use needs no manual command: `deploy/swarm/setup.sh` asks for every setting AND every secret (typed hidden or
-# generated), writes deploy/swarm/stack.env (no secret values), creates the Docker secrets, deploys (migration first) and
+# generated), writes the env file `.env` (no secret values), creates the Docker secrets, deploys (migration first) and
 # waits. Later changes: `deploy/swarm/settings.sh` (set, secret-rotate, apply); versions: `deploy/swarm/update.sh`.
 # Manual deploy / validation without the scripts:
-#   set -a; . deploy/swarm/stack.env; set +a
+#   set -a; . ./.env; set +a
 #   docker stack config -c deploy/swarm/stack.yaml
 #   docker stack deploy --with-registry-auth -c deploy/swarm/stack.yaml timetrack
 #
-# EVERYTHING is controlled through stack.env (deploy/swarm/stack.env.example documents every variable). No second file is
+# EVERYTHING is controlled through the env file `.env` (`.env.example` documents every variable). No second file is
 # needed: every variable of the backend is passed through, an empty value counts as "not set", and the BACKEND decides which
 # optional features run (SMTP_ENABLED, OIDC_ENABLED, APNS_ENABLED, WEB_PUSH_ENABLED, APPLE_APP_IDS_ENABLED: true | false | empty =
 # automatic when the required variables are set; the log lists what is on and why at start-up).
@@ -40,7 +40,7 @@ services:
       DB_NAME: ${DB_NAME:-timetrack}
       DB_USER: ${DB_USER:-timetrack}
       DB_PASSWORD_FILE: /run/secrets/tt_db_password
-      DB_TLS: ${DB_TLS:-required}
+      DB_TLS: ${DB_TLS:-off}
       AUTO_MIGRATE: "false"
     secrets:
       - tt_db_password
@@ -73,7 +73,7 @@ services:
       DB_NAME: ${DB_NAME:-timetrack}
       DB_USER: ${DB_USER:-timetrack}
       DB_PASSWORD_FILE: /run/secrets/tt_db_password             # secret
-      DB_TLS: ${DB_TLS:-required}                               # required (default) | off
+      DB_TLS: ${DB_TLS:-off}                                    # off (default, database in the internal network) | required
       DB_POOL_CONNECTIONS_PER_LOOP: "${DB_POOL_CONNECTIONS_PER_LOOP:-1}"   # 1..8: connections per CPU core and replica
       DB_POOL_TIMEOUT_SECONDS: "${DB_POOL_TIMEOUT_SECONDS:-10}"            # 1..120: wait for a free connection
       DB_KEEPALIVE_SECONDS: "${DB_KEEPALIVE_SECONDS:-45}"       # 0 = off
@@ -177,7 +177,7 @@ services:
     deploy:
       replicas: ${BACKEND_REPLICAS:-1}
       placement:
-        # Everything is optional and controlled through stack.env (Compose cannot split lists, so extra constraints use slots).
+        # Everything is optional and controlled through the env file `.env` (Compose cannot split lists, so extra constraints use slots).
         # Unset slots fall back to always-true expressions, so the default behaviour is unchanged.
         constraints:
           - ${BACKEND_PLACEMENT:-node.platform.os == linux}
@@ -252,7 +252,7 @@ services:
 #   timetrack-files:
 
 # All six secrets must exist in the Swarm (setup.sh creates them; it also adopts the old tt_* names of an existing stack). The names
-# are set through stack.env (SECRET_*_NAME): Docker secrets are immutable, so `settings.sh secret-rotate` creates a new one under a
+# are set through the env file `.env` (SECRET_*_NAME): Docker secrets are immutable, so `settings.sh secret-rotate` creates a new one under a
 # time-stamped name, points the variable at it, rolls the stack and removes the old secret.
 secrets:
   tt_db_password:

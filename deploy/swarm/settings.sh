@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Changes settings and rotates secrets of a running Timetrack Swarm stack. The env file (stack.env) and the Docker secrets
+# Changes settings and rotates secrets of a running Timetrack Swarm stack. The env file (`.env`) and the Docker secrets
 # are the only places; this script is the one way to touch them after setup.sh.
 #
 # Usage: deploy/swarm/settings.sh [--env-file FILE] [--stack-file FILE] COMMAND [options]
@@ -8,13 +8,15 @@
 #   unset KEY [KEY..]            removes a variable (the stack default applies again)
 #   secret-rotate KIND [options] replaces a secret: KIND = db | smtp | oidc | apns (value is typed, hidden) or
 #                                storage | vapid (a new random key). A Docker secret cannot be changed, so the script creates
-#                                <name>_<UTC time stamp>, points stack.env at it, rolls the stack and removes the old secret.
-#       --value-file FILE        take the new value from a file instead of the terminal (apns: the .p8 file)
+#                                <name>_<UTC time stamp>, points the env file at it, rolls the stack and removes the old secret.
+#       --value-file FILE        take the new value from a file instead of the terminal (apns: the .p8 file; at the prompt the
+#                                .p8 content can be pasted instead of a path)
 #       --yes                    no confirmation (needed for vapid without a terminal)
 #       --accept-data-loss       storage only: a new key makes stored S3 credentials and group link tokens unreadable
-#       --no-apply               only create the secret and change stack.env; roll out later with `apply`
+#       --no-apply               only create the secret and change the env file; roll out later with `apply`
 #       --keep-old               do not remove the old secret
-#   apply                        deploys the stack with the current stack.env (running image and replica count are kept)
+#   apply                        deploys the stack with the current env file (running image and replica count are kept; a stack
+#                                with 0 replicas, e.g. after a failed first run, starts the cold way: migration, then the backend)
 # Language: code and comments are English, all output for the operator is German.
 set -euo pipefail
 umask 077
@@ -23,6 +25,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ENV_FILE=""; STACK_FILE="$SCRIPT_DIR/stack.yaml"; STACK_ARG=""
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
+trap tt_cleanup EXIT
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,10 +40,9 @@ done
 CMD="$1"; shift
 
 if [ -z "$ENV_FILE" ]; then
-  if [ -f ./stack.env ]; then ENV_FILE=./stack.env
-  elif [ -f "$SCRIPT_DIR/stack.env" ]; then ENV_FILE="$SCRIPT_DIR/stack.env"
-  elif [ -f "$SCRIPT_DIR/.env" ] || [ -f ./.env ]; then die "Nur eine alte .env gefunden: zuerst setup.sh ausführen, es übernimmt die Werte und die vorhandenen Secrets (Migration)."
-  else die "Keine stack.env gefunden (weder ./stack.env noch neben dem Skript). Zuerst setup.sh ausführen oder --env-file angeben."; fi
+  ENV_FILE="$(find_env_file "$SCRIPT_DIR")"
+  [ -n "$ENV_FILE" ] || die "Keine .env gefunden (weder im Wurzelordner noch neben dem Skript). Zuerst setup.sh ausführen oder --env-file angeben."
+  case "$ENV_FILE" in "$(env_file_for "$SCRIPT_DIR")") ;; */stack.env) warn "Die Datei $ENV_FILE ist ein älterer Name: setup.sh zieht sie nach .env um (vorhandene Secrets bleiben)." ;; esac
 fi
 [ -f "$ENV_FILE" ] || die "Env-Datei nicht gefunden: $ENV_FILE"
 [ -f "$STACK_FILE" ] || die "Stack-Datei nicht gefunden: $STACK_FILE"
@@ -50,14 +52,8 @@ valid_stack "$STACK" || die "ungültiger Stack-Name"
 # Deploys the env file; the running backend keeps its image and replica count (a version change belongs to update.sh).
 apply_stack() {
   need docker
-  local image="" replicas=""
-  if service_exists "${STACK}_backend"; then
-    image="$(svc_field "${STACK}_backend" '{{.Spec.TaskTemplate.ContainerSpec.Image}}')"
-    replicas="$(svc_field "${STACK}_backend" '{{.Spec.Mode.Replicated.Replicas}}')"
-  fi
-  say "Rolle den Stack '$STACK' mit der aktuellen stack.env aus (laufendes Image und Replikazahl bleiben) ..."
-  deploy_stack "$ENV_FILE" "$STACK_FILE" "$STACK" "$image" "$replicas"
-  wait_state "${STACK}_backend" Running 240 || die "Das Backend meldet nach dem Ausrollen nicht 'Running' (docker service ps ${STACK}_backend; docker service logs ${STACK}_backend)."
+  say "Rolle den Stack '$STACK' mit der aktuellen Env-Datei aus ..."
+  rollout_stack "$ENV_FILE" "$STACK_FILE" "$STACK"
   say "Stack ausgerollt."
 }
 
@@ -146,7 +142,7 @@ cmd_rotate() {
       fi
       value="$(gen_kind_value vapid)" ;;
     apns)
-      [ -n "$file" ] || { [ -t 0 ] && { printf 'Pfad der APNs-Schlüsseldatei (.p8): '; IFS= read -r file || die "Eingabe abgebrochen"; }; }
+      [ -n "$file" ] || { [ -t 0 ] && { read_apns_key; file="$KEY_FILE"; }; }
       [ -n "$file" ] || die "APNs-Schlüssel: --value-file <.p8-Datei> angeben"
       valid_p8 "$file" || die "APNs-Schlüssel ungültig" ;;
     *)
@@ -179,13 +175,17 @@ cmd_rotate() {
   fi
 
   if [ "$apply" = 0 ]; then
-    say "stack.env zeigt jetzt auf '$new'. Ausrollen mit: settings.sh apply (danach das alte Secret '$old' mit docker secret rm entfernen)."
+    say "Die Env-Datei zeigt jetzt auf '$new'. Ausrollen mit: settings.sh apply (danach das alte Secret '$old' mit docker secret rm entfernen)."
     return 0
   fi
   if ! ( apply_stack ); then
     env_set "$ENV_FILE" "$var" "$old"
-    docker secret rm "$new" >/dev/null 2>&1 || true
-    die "Ausrollen fehlgeschlagen: stack.env zeigt wieder auf '$old', das neue Secret wurde entfernt. Rotation prüfen und wiederholen."
+    warn "Ausrollen fehlgeschlagen: die Env-Datei zeigt wieder auf '$old'. Der Stack wird auf den alten Stand zurückgesetzt ..."
+    # The new secret is still in use by the services until the stack points back to the old one: only then it can be removed.
+    if ( apply_stack ) >/dev/null 2>&1 && docker secret rm "$new" >/dev/null 2>&1; then
+      die "Rotation von '$kind' fehlgeschlagen. Zurückgesetzt: Stack läuft mit '$old', das neue Secret '$new' ist entfernt. Ursache prüfen (docker service logs ${STACK}_backend) und wiederholen."
+    fi
+    die "Rotation von '$kind' fehlgeschlagen. Die Env-Datei zeigt wieder auf '$old'; das neue Secret '$new' ist NOCH VORHANDEN (ein Dienst nutzt es noch). Stack prüfen (docker service ps ${STACK}_backend), mit settings.sh apply zurückrollen, dann docker secret rm $new."
   fi
   if [ "$keep" = 1 ] || [ "$old" = "$new" ]; then say "Altes Secret '$old' bleibt (--keep-old)."
   elif docker secret rm "$old" >/dev/null 2>&1; then say "Altes Secret '$old' entfernt."

@@ -26,38 +26,62 @@ case "$1 $2" in
     if [ "$4" = "-" ]; then cat > "$ST/secrets/$3"; else cat "$4" > "$ST/secrets/$3"; fi
     echo "id-$3"; exit 0 ;;
   "secret rm")
-    [ -f "$ST/inuse/$3" ] && { echo "Error: secret $3 is in use by service" >&2; exit 1; }
+    { [ -f "$ST/inuse/$3" ] || [ -f "$ST/inuse_manual/$3" ] || { [ -f "$ST/inuse_all" ] && case "$3" in tt_smtp_password_*) true ;; *) false ;; esac; }; } && { echo "Error: secret $3 is in use by service" >&2; exit 1; }
     rm -f "$ST/secrets/$3"; echo "$3"; exit 0 ;;
   "secret ls") ls "$ST/secrets"; exit 0 ;;
   "stack deploy")
     # Like Swarm: every referenced external secret must exist, else the deploy is refused.
+    used=""
     for v in SECRET_DB_PASSWORD_NAME:tt_db_password SECRET_STORAGE_KEY_NAME:tt_storage_secret_key SECRET_VAPID_KEY_NAME:tt_vapid_private_key \
              SECRET_SMTP_PASSWORD_NAME:tt_smtp_password SECRET_OIDC_CLIENT_SECRET_NAME:tt_oidc_client_secret SECRET_APNS_KEY_NAME:tt_apns_private_key; do
       vn="${v%%:*}"; n="${!vn-${v#*:}}"
       [ -f "$ST/secrets/$n" ] || { echo "secret not found: $n" >&2; exit 1; }
+      used="$used $n"
     done
-    echo "image=${TIMETRACK_IMAGE:-} replicas=${BACKEND_REPLICAS:-} db=${SECRET_DB_PASSWORD_NAME:-tt_db_password} smtp=${SECRET_SMTP_PASSWORD_NAME:-tt_smtp_password} stack=${*: -1}" >> "$ST/deploys.log"
+    echo "image=${TIMETRACK_IMAGE:-} replicas=${BACKEND_REPLICAS:-} db=${SECRET_DB_PASSWORD_NAME:-tt_db_password} smtp=${SECRET_SMTP_PASSWORD_NAME:-tt_smtp_password} tls=${DB_TLS:-} stack=${*: -1}" >> "$ST/deploys.log"
     echo "${TIMETRACK_IMAGE:-}" > "$ST/image"; echo "${BACKEND_REPLICAS:-1}" > "$ST/replicas"
+    echo "${SECRET_SMTP_PASSWORD_NAME:-tt_smtp_password}" > "$ST/last_smtp"
+    # Swarm refuses to remove a secret that the deployed services reference: inuse/ mirrors the last deploy.
+    rm -f "$ST/inuse/"*; for n in $used; do : > "$ST/inuse/$n"; done
+    mkdir -p "$ST/tasks"; for sv in migrate backend; do echo $(( $(cat "$ST/tasks/$sv" 2>/dev/null || echo 0) + 1 )) > "$ST/tasks/$sv"; done
     exit 0 ;;
   "service inspect")
     [ -f "$ST/image" ] || { echo "Error: no such service" >&2; exit 1; }
     case "$args" in *ContainerSpec.Image*) cat "$ST/image" ;; *Replicated.Replicas*) cat "$ST/replicas" ;; *) echo abc ;; esac
     exit 0 ;;
   "service ps")
-    case "$3" in *_migrate) echo "Complete 1 second ago" ;; *) echo "Running 1 second ago" ;; esac
+    sv="${3##*_}"
+    case "$args" in
+      *" -q"*) echo "task-$sv-$(cat "$ST/tasks/$sv" 2>/dev/null || echo 1)"; exit 0 ;;
+    esac
+    case "$3" in
+      *_migrate) if [ -f "$ST/migrate_fail" ]; then echo "Failed 2 seconds ago"; else echo "Complete 1 second ago"; fi ;;
+      *) # a backend only runs with replicas >= 1 and when the deployed smtp secret is not the "bad" one of the test
+         if [ "$(cat "$ST/replicas" 2>/dev/null || echo 0)" -ge 1 ] && ! { [ -f "$ST/bad_smtp_prefix" ] && case "$(cat "$ST/last_smtp")" in "$(cat "$ST/bad_smtp_prefix")"*) true ;; *) false ;; esac; } && [ ! -f "$ST/backend_down" ]; then
+           echo "Running 1 second ago"
+         elif [ "$(cat "$ST/replicas" 2>/dev/null || echo 0)" -ge 1 ]; then echo "Failed 1 second ago"; fi ;;
+    esac
     exit 0 ;;
+  "service logs") [ -f "$ST/migrate_log" ] && cat "$ST/migrate_log"; exit 0 ;;
+  "service update") sv="${*: -1}"; sv="${sv##*_}"; mkdir -p "$ST/tasks"; echo $(( $(cat "$ST/tasks/$sv" 2>/dev/null || echo 0) + 1 )) > "$ST/tasks/$sv"; exit 0 ;;
   "service ls") echo "x 1/1"; exit 0 ;;
 esac
 echo "stub docker: unhandled: $*" >&2; exit 1
 STUB
 chmod +x "$ROOT/bin/docker"
-export PATH="$ROOT/bin:$PATH" SETUP_HEALTH_WAIT=0
+cat > "$ROOT/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+[ -f "$ST/curl_fail" ] && exit 22
+exit 0
+STUB
+chmod +x "$ROOT/bin/curl"
+export PATH="$ROOT/bin:$PATH" SETUP_HEALTH_WAIT=0 SETUP_BACKEND_WAIT=2 SETUP_MIGRATE_WAIT=2
 
 ok() { N=$((N + 1)); if [ "$2" = 0 ]; then echo "ok $N - $1"; else echo "NOT OK $N - $1"; FAILS=$((FAILS + 1)); fi; }
 has() { grep -qF -- "$2" "$1" 2>/dev/null; }
 hasnt() { ! grep -qF -- "$2" "$1" 2>/dev/null; }
 new_case() { # name -> sets ST, W (working copy of deploy/swarm), A (answers file)
-  ST="$ROOT/$1/st"; W="$ROOT/$1/swarm"; mkdir -p "$ST/secrets" "$ST/inuse" "$W"; export ST
+  ST="$ROOT/$1/st"; W="$ROOT/$1/swarm"; mkdir -p "$ST/secrets" "$ST/inuse" "$ST/inuse_manual" "$W"; export ST
   cp "$SRC"/*.sh "$SRC/stack.yaml" "$W/" 2>/dev/null; cp "$SRC/stack.env.example" "$W/" 2>/dev/null
   A="$ROOT/$1/answers"; : > "$A"
 }
@@ -74,26 +98,26 @@ run_setup() { (cd "$W" && ./setup.sh --non-interactive --yes "$@") >"$ROOT/out" 
 # ---- 1. first run: entered + generated + placeholder secrets, no secret value anywhere but stdin of docker -----------------
 new_case c1; base_answers; echo "SMTP_HOST=smtp.example.test" >> "$A"; echo "SMTP_FROM=noreply@example.test" >> "$A"
 echo "SMTP_USER=mailer" >> "$A"; echo "SMTP_PASSWORD=Mail-Passwort-123" >> "$A"
-run_setup --answers-file "$A" --env-file "$W/stack.env"; rc=$?
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
 ok "first run succeeds ($rc)" "$rc"; [ "$rc" = 0 ] || sed 's/^/    /' "$ROOT/out" | tail -15
-[ -f "$W/stack.env" ]; ok "stack.env written" $?
-[ "$(ls -l "$W/stack.env" | cut -c1-10)" = "-rw-------" ]; ok "stack.env has mode 600" $?
+[ -f "$W/.env" ]; ok ".env written" $?
+[ "$(ls -l "$W/.env" | cut -c1-10)" = "-rw-------" ]; ok ".env has mode 600" $?
 [ "$(cat "$ST/secrets/tt_db_password" 2>/dev/null)" = "Sup3r-Geheim-DB-Passwort" ]; ok "database password entered -> secret tt_db_password" $?
 [ "$(printf '%s' "$(cat "$ST/secrets/tt_storage_secret_key")" | base64 -d | wc -c | tr -d ' ')" = 32 ]; ok "storage key generated (32 bytes base64)" $?
 [ "$(wc -c < "$ST/secrets/tt_vapid_private_key" | tr -d ' ')" = 43 ]; ok "VAPID key generated (43 characters)" $?
 [ "$(cat "$ST/secrets/tt_smtp_password")" = "Mail-Passwort-123" ]; ok "SMTP password entered -> real secret" $?
 [ "$(cat "$ST/secrets/tt_oidc_client_secret")" = TIMETRACK_PLACEHOLDER_UNSET ]; ok "OIDC secret is a placeholder" $?
 [ "$(cat "$ST/secrets/tt_apns_private_key")" = TIMETRACK_PLACEHOLDER_UNSET ]; ok "APNs secret is a placeholder" $?
-hasnt "$W/stack.env" "Sup3r-Geheim" && hasnt "$W/stack.env" "Mail-Passwort"; ok "no secret value in stack.env" $?
+hasnt "$W/.env" "Sup3r-Geheim" && hasnt "$W/.env" "Mail-Passwort"; ok "no secret value in .env" $?
 hasnt "$ROOT/out" "Sup3r-Geheim" && hasnt "$ROOT/out" "Mail-Passwort"; ok "no secret value in the output" $?
 hasnt "$ST/log" "Sup3r-Geheim" && hasnt "$ST/log" "Mail-Passwort" && hasnt "$ST/log" "$(cat "$ST/secrets/tt_vapid_private_key")"; ok "no secret value in any docker argument" $?
-has "$W/stack.env" "PUBLIC_BASE_URL=https://timetrack.example.test" && has "$W/stack.env" "WEBAUTHN_RP_ID=timetrack.example.test" && has "$W/stack.env" "DB_HOST=db.example.test"; ok "public address and database host derived/written" $?
-has "$W/stack.env" "SECRET_DB_PASSWORD_NAME=tt_db_password"; ok "secret names are written to stack.env" $?
+has "$W/.env" "PUBLIC_BASE_URL=https://timetrack.example.test" && has "$W/.env" "WEBAUTHN_RP_ID=timetrack.example.test" && has "$W/.env" "DB_HOST=db.example.test"; ok "public address and database host derived/written" $?
+has "$W/.env" "SECRET_DB_PASSWORD_NAME=tt_db_password"; ok "secret names are written to .env" $?
 [ "$(grep -c . "$ST/deploys.log")" = 2 ] && has "$ST/deploys.log" "replicas=0" && tail -n 1 "$ST/deploys.log" | grep -q "replicas=1"; ok "deploy: migrate first with 0 replicas, then the backend" $?
 
 # ---- 2. idempotent re-run keeps every secret -------------------------------------------------------------------------------
 cp "$ST/secrets/tt_storage_secret_key" "$ROOT/key.before"
-run_setup --env-file "$W/stack.env"; rc=$?
+run_setup --env-file "$W/.env"; rc=$?
 ok "second run without answers succeeds ($rc)" "$rc"; [ "$rc" = 0 ] || sed 's/^/    /' "$ROOT/out" | tail -15
 cmp -s "$ST/secrets/tt_storage_secret_key" "$ROOT/key.before"; ok "second run does not touch the generated key" $?
 [ "$(grep -c 'docker secret create' "$ST/log")" = 6 ]; ok "secrets were created exactly once (6 creates in total)" $?
@@ -111,26 +135,33 @@ SECRET_OIDC_CLIENT_SECRET_NAME=tt_oidc_client_secret_2
 OIDC_ISSUER=https://idp.example.test
 OIDC_CLIENT_ID=timetrack
 EOF
+cp "$W/.env" "$ROOT/c3.env.orig"
 (cd "$W" && ./setup.sh --non-interactive --yes) >"$ROOT/out" 2>&1; rc=$?
-ok "legacy .env is migrated ($rc)" "$rc"; [ "$rc" = 0 ] || sed 's/^/    /' "$ROOT/out" | tail -15
-has "$W/stack.env" "DB_HOST=db.old.example.test" && has "$W/stack.env" "WEBAUTHN_RP_ID=old.example.test" && has "$W/stack.env" "OIDC_CLIENT_ID=timetrack"; ok "legacy values carried over to stack.env" $?
-has "$W/stack.env" "SECRET_OIDC_CLIENT_SECRET_NAME=tt_oidc_client_secret_2"; ok "renamed legacy secret name kept" $?
+ok "legacy .env is migrated in place ($rc)" "$rc"; [ "$rc" = 0 ] || sed 's/^/    /' "$ROOT/out" | tail -15
+has "$W/.env" "DB_HOST=db.old.example.test" && has "$W/.env" "WEBAUTHN_RP_ID=old.example.test" && has "$W/.env" "OIDC_CLIENT_ID=timetrack"; ok "legacy values kept in .env" $?
+has "$W/.env" "SECRET_OIDC_CLIENT_SECRET_NAME=tt_oidc_client_secret_2"; ok "renamed legacy secret name kept" $?
+has "$W/.env" "DB_TLS=required"; ok "an old .env without DB_TLS keeps the connection behaviour it had (required)" $?
 [ "$(cat "$ST/secrets/tt_db_password")" = old-tt_db_password ] && [ "$(grep -c 'docker secret create' "$ST/log")" = 0 ]; ok "existing secrets adopted, nothing re-created or overwritten" $?
-[ ! -f "$W/.env" ] && [ -f "$W/.env.legacy" ]; ok "legacy .env moved to .env.legacy (no dead path)" $?
-has "$ROOT/out" "stack.env"; ok "migration is announced" $?
+bak="$(ls "$W"/.env.bak.* 2>/dev/null | head -n 1)"; [ -n "$bak" ] && cmp -s "$bak" "$ROOT/c3.env.orig"; ok "a copy of the old .env stays as .env.bak.<time>" $?
+[ ! -e "$W/.env.legacy" ]; ok ".env keeps its place: no dead path, no rename" $?
 has "$ST/deploys.log" "db=tt_db_password"; ok "deploy ran with the adopted names" $?
 
+# 3b. the first version of these scripts wrote stack.env: it moves to .env
+new_case c3b; base_answers; run_setup --answers-file "$A" --env-file "$W/stack.env" >/dev/null
+(cd "$W" && ./setup.sh --non-interactive --yes) >"$ROOT/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && [ -f "$W/.env" ] && [ -f "$W/stack.env.legacy" ] && [ ! -f "$W/stack.env" ] && has "$W/.env" "DB_HOST=db.example.test"; ok "stack.env of the first version moves to .env (stack.env.legacy kept) ($rc)" $?
+
 # ---- 4. a stale env file with a missing secret is repaired (placeholder for optional, error for required) ------------------
-new_case c4; base_answers; run_setup --answers-file "$A" --env-file "$W/stack.env" --no-deploy; rc=$?
+new_case c4; base_answers; run_setup --answers-file "$A" --env-file "$W/.env" --no-deploy; rc=$?
 ok "--no-deploy creates secrets and env but no deploy ($rc)" "$rc"; [ ! -s "$ST/deploys.log" ] 2>/dev/null; ok "--no-deploy does not deploy" $?
 new_case c4b; : > "$A"; echo "DB_HOST=db.example.test" >> "$A"; echo "PUBLIC_DOMAIN=timetrack.example.test" >> "$A"
-run_setup --answers-file "$A" --env-file "$W/stack.env"; rc=$?
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
 [ "$rc" != 0 ] && has "$ROOT/out" "DB_PASSWORD"; ok "non-interactive without a database password fails and names it" $?
 [ -z "$(ls "$ST/secrets")" ]; ok "nothing is created when the required secret is missing" $?
 
 # ---- 5. dry run touches nothing ---------------------------------------------------------------------------------------------
-new_case c5; base_answers; run_setup --answers-file "$A" --env-file "$W/stack.env" --dry-run; rc=$?
-[ "$rc" = 0 ] && [ ! -f "$W/stack.env" ] && [ -z "$(ls "$ST/secrets")" ]; ok "--dry-run writes and creates nothing ($rc)" $?
+new_case c5; base_answers; run_setup --answers-file "$A" --env-file "$W/.env" --dry-run; rc=$?
+[ "$rc" = 0 ] && [ ! -f "$W/.env" ] && [ -z "$(ls "$ST/secrets")" ]; ok "--dry-run writes and creates nothing ($rc)" $?
 hasnt "$ROOT/out" "Sup3r-Geheim"; ok "--dry-run does not print secrets" $?
 
 # ---- 6. interactive: hidden prompts on a real terminal ----------------------------------------------------------------------
@@ -147,7 +178,7 @@ answers = [  # (prompt regex, answer); every other prompt gets Enter = default
 ]
 pid, fd = pty.fork()
 if pid == 0:
-    os.chdir(cwd); os.execv("./setup.sh", ["./setup.sh", "--no-deploy", "--env-file", "stack.env"])
+    os.chdir(cwd); os.execv("./setup.sh", ["./setup.sh", "--no-deploy", "--env-file", ".env"])
 buf = b""; out = b""; deadline = time.time() + 60; last = 0
 while time.time() < deadline:
     r, _, _ = select.select([fd], [], [], 0.3)
@@ -174,45 +205,162 @@ python3 "$ROOT/ptydrive.py" "$W" >"$ROOT/out" 2>&1; rc=$?
 ok "interactive run completes on a terminal ($rc)" "$rc"; [ "$rc" = 0 ] || sed 's/^/    /' "$ROOT/out" | tail -25
 [ "$(cat "$ST/secrets/tt_db_password" 2>/dev/null)" = "Pty-Geheim-Passwort" ]; ok "typed database password became the secret" $?
 hasnt "$ROOT/out" "Pty-Geheim"; ok "typed password was not echoed" $?
-has "$W/stack.env" "DB_HOST=db.pty.example.test" && has "$W/stack.env" "WEBAUTHN_RP_ID=pty.example.test"; ok "typed answers are in stack.env" $?
+has "$W/.env" "DB_HOST=db.pty.example.test" && has "$W/.env" "WEBAUTHN_RP_ID=pty.example.test"; ok "typed answers are in .env" $?
 
 # ---- 7. settings.sh: show and rotation --------------------------------------------------------------------------------------
 new_case c7; base_answers; echo "SMTP_HOST=smtp.example.test" >> "$A"; echo "SMTP_FROM=n@example.test" >> "$A"; echo "SMTP_PASSWORD=Alt-Mail-Pw" >> "$A"
-run_setup --answers-file "$A" --env-file "$W/stack.env" >/dev/null
-st() { (cd "$W" && ./settings.sh --env-file "$W/stack.env" "$@") >"$ROOT/out" 2>&1; }
+run_setup --answers-file "$A" --env-file "$W/.env" >/dev/null
+st() { (cd "$W" && ./settings.sh --env-file "$W/.env" "$@") >"$ROOT/out" 2>&1; }
 st show; rc=$?
 ok "settings show works ($rc)" "$rc"; has "$ROOT/out" "tt_db_password" && hasnt "$ROOT/out" "Sup3r-Geheim"; ok "show lists secret names, never values" $?
 st secret-rotate smtp --value-file <(printf 'Neu-Mail-Pw'); rc=$?
 ok "rotate smtp succeeds ($rc)" "$rc"; [ "$rc" = 0 ] || sed 's/^/    /' "$ROOT/out" | tail -15
-new_name="$(sed -n 's/^SECRET_SMTP_PASSWORD_NAME=//p' "$W/stack.env")"
-[[ "$new_name" =~ ^tt_smtp_password_[0-9]{14}$ ]] && [ "$(cat "$ST/secrets/$new_name")" = "Neu-Mail-Pw" ]; ok "rotation creates a new timestamped secret and points stack.env at it ($new_name)" $?
+new_name="$(sed -n 's/^SECRET_SMTP_PASSWORD_NAME=//p' "$W/.env")"
+[[ "$new_name" =~ ^tt_smtp_password_[0-9]{14}$ ]] && [ "$(cat "$ST/secrets/$new_name")" = "Neu-Mail-Pw" ]; ok "rotation creates a new timestamped secret and points .env at it ($new_name)" $?
 [ ! -f "$ST/secrets/tt_smtp_password" ]; ok "the old secret is removed after the rollout" $?
 tail -n 1 "$ST/deploys.log" | grep -q "smtp=$new_name" && tail -n 1 "$ST/deploys.log" | grep -q "replicas=1"; ok "apply re-deployed with the new name and the running replica count" $?
 hasnt "$ST/log" "Neu-Mail-Pw"; ok "rotated value never in a docker argument" $?
-touch "$ST/inuse/$new_name"
+touch "$ST/inuse_manual/$new_name"
 st secret-rotate smtp --value-file <(printf 'Dritt-Pw'); rc=$?
 ok "rotation succeeds even if the old secret cannot be removed yet ($rc)" "$rc"; has "$ROOT/out" "nicht entfernt"; ok "a kept old secret is reported" $?
-rm -f "$ST/inuse/$new_name"
+rm -f "$ST/inuse_manual/$new_name"
 st secret-rotate db --value-file <(printf 'Neues-DB-Pw'); rc=$?
 ok "rotate db succeeds ($rc)" "$rc"; has "$ROOT/out" "ALTER USER" && hasnt "$ROOT/out" "Neues-DB-Pw"; ok "rotate db explains the database step without printing the value" $?
 st secret-rotate storage; rc=$?
 [ "$rc" != 0 ] && has "$ROOT/out" "--accept-data-loss"; ok "rotating the storage key is refused without --accept-data-loss" $?
 old_vapid="$(cat "$ST/secrets/tt_vapid_private_key")"
 st secret-rotate vapid --yes; rc=$?
-vname="$(sed -n 's/^SECRET_VAPID_KEY_NAME=//p' "$W/stack.env")"
+vname="$(sed -n 's/^SECRET_VAPID_KEY_NAME=//p' "$W/.env")"
 [ "$rc" = 0 ] && [ "$(wc -c < "$ST/secrets/$vname" | tr -d ' ')" = 43 ] && [ "$(cat "$ST/secrets/$vname")" != "$old_vapid" ]; ok "rotate vapid generates a new random key ($vname)" $?
 st set PUBLISHED_PORT=19090; rc=$?
-[ "$rc" = 0 ] && has "$W/stack.env" "PUBLISHED_PORT=19090"; ok "settings set writes a validated value ($rc)" $?
+[ "$rc" = 0 ] && has "$W/.env" "PUBLISHED_PORT=19090"; ok "settings set writes a validated value ($rc)" $?
 st set NO_SUCH_KEY=1; rc=$?
 [ "$rc" != 0 ]; ok "settings set rejects an unknown key" $?
 st set 'DB_HOST=bad value;rm'; rc=$?
 [ "$rc" != 0 ]; ok "settings set rejects an unsafe value" $?
 
-# ---- 8. update.sh finds stack.env (and still the legacy .env) ----------------------------------------------------------------
-new_case c8; base_answers; run_setup --answers-file "$A" --env-file "$W/stack.env" >/dev/null
+# ---- 8. update.sh finds .env (and still the older stack.env) -----------------------------------------------------------------
+new_case c8; base_answers; run_setup --answers-file "$A" --env-file "$W/.env" >/dev/null
 (cd "$W" && ./update.sh --status --no-self-check --dry-run) >"$ROOT/out" 2>&1
-hasnt "$ROOT/out" "Keine .env gefunden"; ok "update.sh locates stack.env next to the script" $?
+hasnt "$ROOT/out" "Keine .env gefunden"; ok "update.sh locates .env next to the script" $?
+mv "$W/.env" "$W/stack.env"; (cd "$W" && ./update.sh --status --no-self-check --dry-run) >"$ROOT/out" 2>&1
+hasnt "$ROOT/out" "Keine .env gefunden" && has "$ROOT/out" "älterer Name"; ok "update.sh still reads the older stack.env and says so" $?
 grep -q "create-secrets" "$SRC/update.sh" "$SRC/stack.yaml" 2>/dev/null && r=1 || r=0; ok "no reference to create-secrets.sh is left in update.sh/stack.yaml" $r
 [ ! -e "$SRC/create-secrets.sh" ]; ok "create-secrets.sh is gone" $?
+
+# ---- 9. B1: the defaults work against a database without TLS ---------------------------------------------------------------
+new_case c9; base_answers; run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+[ "$rc" = 0 ] && has "$W/.env" "DB_TLS=off" && tail -n 1 "$ST/deploys.log" | grep -q "tls=off"; ok "default answers: DB_TLS=off is written and deployed ($rc)" $?
+grep -q 'DB_TLS:-off' "$SRC/stack.yaml" && ! grep -q 'DB_TLS:-required' "$SRC/stack.yaml"; ok "stack.yaml defaults to DB_TLS=off" $?
+grep -q '^DB_TLS=off' "$SRC/stack.env.example"; ok "the env template says DB_TLS=off" $?
+
+# ---- 10. B2: a failed first run can be repeated -----------------------------------------------------------------------------
+new_case c10; base_answers; echo "DB_TLS=required" >> "$A"
+: > "$ST/migrate_fail"; printf 'ERROR CERTIFICATE_VERIFY_FAILED: self-signed certificate\n' > "$ST/migrate_log"
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+[ "$rc" != 0 ] && ! has "$ROOT/out" "Fertig"; ok "migration failure: exit code != 0 and no success message ($rc)" $?
+has "$ROOT/out" "TLS" && has "$ROOT/out" "'off'"; ok "the output names the real cause (TLS) and the way out" $?
+[ "$(grep -c . "$ST/deploys.log")" = 1 ] && has "$ST/deploys.log" "replicas=0"; ok "the backend was not started after a failed migration" $?
+# second run: a corrected answer (DB_TLS=off), migration works now -> the backend starts (it was stuck at 0 replicas before)
+rm -f "$ST/migrate_fail" "$ST/migrate_log"; sed -i.bak 's/^DB_TLS=required$/DB_TLS=off/' "$A"
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+[ "$rc" = 0 ] && tail -n 1 "$ST/deploys.log" | grep -q "replicas=1" && tail -n 1 "$ST/deploys.log" | grep -q "tls=off"; ok "repeat after the failure starts the backend with the corrected TLS setting ($rc)" $?
+[ "$(cat "$ST/replicas")" = 1 ]; ok "the running replica count is 1, not the 0 of the failed run" $?
+# a wrong database password: the repeat with the right one replaces the secret
+new_case c10b; base_answers; sed -i.bak 's/^DB_PASSWORD=.*/DB_PASSWORD=Falsches-Passwort-1/' "$A"
+: > "$ST/migrate_fail"; printf "ERROR Access denied for user 'timetrack'@'10.0.0.5' (using password: YES)\n" > "$ST/migrate_log"
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+[ "$rc" != 0 ] && has "$ROOT/out" "Passwort"; ok "wrong password: the run fails and names the password ($rc)" $?
+rm -f "$ST/migrate_fail" "$ST/migrate_log"; sed -i.bak 's/^DB_PASSWORD=.*/DB_PASSWORD=Richtiges-Passwort-2/' "$A"
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+newdb="$(sed -n 's/^SECRET_DB_PASSWORD_NAME=//p' "$W/.env")"
+[ "$rc" = 0 ] && [[ "$newdb" =~ ^tt_db_password_[0-9]{14}$ ]] && [ "$(cat "$ST/secrets/$newdb")" = "Richtiges-Passwort-2" ]; ok "the corrected password replaces the secret ($newdb) and the run succeeds ($rc)" $?
+[ ! -f "$ST/secrets/tt_db_password" ]; ok "the old (wrong) database secret is removed" $?
+hasnt "$ROOT/out" "Richtiges-Passwort"; ok "the new password is not printed" $?
+# the backend never gets Running: not a success
+new_case c10c; base_answers; : > "$ST/backend_down"
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+[ "$rc" != 0 ] && ! has "$ROOT/out" "Fertig"; ok "backend not Running: exit code != 0, no success message ($rc)" $?
+new_case c10d; base_answers; : > "$ST/curl_fail"
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+[ "$rc" != 0 ] && ! has "$ROOT/out" "Fertig"; ok "/ready not answering: exit code != 0, no success message ($rc)" $?
+
+# ---- 11. B5: the dry run on an existing installation shows the real plan ----------------------------------------------------
+new_case c11; base_answers; run_setup --answers-file "$A" --env-file "$W/.env" >/dev/null
+echo "DB_HOST=db.example.test" > "$A"
+run_setup --answers-file "$A" --env-file "$W/.env" --dry-run; rc=$?
+[ "$rc" = 0 ] && [ "$(grep -c 'vorhanden, unverändert' "$ROOT/out")" = 6 ]; ok "dry run on an existing stack: all six secrets 'vorhanden, unverändert', no password asked ($rc)" $?
+hasnt "$ROOT/out" "wird angelegt"; ok "dry run on an existing stack announces nothing that would be created" $?
+cols="$(python3 -I -c 'import sys
+rows=[l for l in open(sys.argv[1], encoding="utf-8") if "vorhanden, unverändert" in l and l.startswith("  ") and "tt_" in l and not l.startswith("[")]
+print(len({l.index("tt_") for l in rows}), len(rows))' "$ROOT/out")"
+c1="$cols"; c2="1 6"
+[ -n "$c1" ] && [ "$c1" = "$c2" ]; ok "summary columns line up despite umlauts" $?
+
+# ---- 12. B6: the APNs key can be given as content, not only as a path ---------------------------------------------------------
+new_case c12; base_answers
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$ROOT/apns.p8" 2>/dev/null
+{ echo "APNS_KEY_ID=ABCDE12345"; echo "APNS_TEAM_ID=ABCDE12345"; echo "APNS_BUNDLE_IDS=com.example.timetrack"
+  printf 'APNS_PRIVATE_KEY=%s\n' "$(awk '{printf "%s\\n", $0}' "$ROOT/apns.p8")"; } >> "$A"
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$ST/secrets/tt_apns_private_key")" = "$(cat "$ROOT/apns.p8")" ]; ok "APNS_PRIVATE_KEY (content) becomes the APNs secret ($rc)" $?
+hasnt "$ROOT/out" "BEGIN PRIVATE KEY" && hasnt "$W/.env" "BEGIN PRIVATE KEY"; ok "the pasted key appears neither in the output nor in .env" $?
+cat > "$ROOT/ptypaste.py" <<'PY'
+import os, pty, select, sys, time
+cwd, p8 = sys.argv[1:3]
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(cwd); os.execv("./settings.sh", ["./settings.sh", "--env-file", ".env", "secret-rotate", "apns", "--no-apply"])
+buf = b""; sent = False; deadline = time.time() + 30
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.3)
+    if r:
+        try: d = os.read(fd, 4096)
+        except OSError: break
+        if not d: break
+        buf += d
+    if not sent and b"einf" in buf and buf.rstrip().endswith(b":"):
+        time.sleep(0.3)
+        for line in open(p8).read().splitlines(): os.write(fd, (line + "\n").encode()); time.sleep(0.05)
+        sent = True
+try: _, st = os.waitpid(pid, 0)
+except ChildProcessError: st = 0
+sys.stdout.write(buf.decode("utf-8", "replace")); sys.exit(os.waitstatus_to_exitcode(st))
+PY
+python3 "$ROOT/ptypaste.py" "$W" "$ROOT/apns.p8" >"$ROOT/out" 2>&1; rc=$?
+an="$(sed -n 's/^SECRET_APNS_KEY_NAME=//p' "$W/.env")"
+[ "$rc" = 0 ] && [[ "$an" =~ ^tt_apns_private_key_[0-9]{14}$ ]] && [ "$(cat "$ST/secrets/$an")" = "$(cat "$ROOT/apns.p8")" ]; ok "settings.sh secret-rotate apns: pasted content (hidden) becomes the secret ($rc)" $?
+! grep -q "BEGIN PRIVATE KEY" "$ROOT/out"; ok "the pasted key is not echoed" $?
+
+# ---- 13. B8: a failed rotation reports exactly what is left -------------------------------------------------------------------
+new_case c13; base_answers; echo "SMTP_HOST=smtp.example.test" >> "$A"; echo "SMTP_FROM=n@example.test" >> "$A"; echo "SMTP_PASSWORD=Alt-Pw" >> "$A"
+run_setup --answers-file "$A" --env-file "$W/.env" >/dev/null
+printf 'tt_smtp_password_' > "$ST/bad_smtp_prefix"   # the backend does not start with any rotated SMTP secret
+(cd "$W" && ./settings.sh --env-file "$W/.env" secret-rotate smtp --value-file <(printf 'Neu-Pw')) >"$ROOT/out" 2>&1; rc=$?
+left="$(find "$ST/secrets" -name 'tt_smtp_password_*' | wc -l | tr -d ' ')"
+[ "$rc" != 0 ] && has "$W/.env" "SECRET_SMTP_PASSWORD_NAME=tt_smtp_password" && [ "$left" = 0 ] && has "$ROOT/out" "ist entfernt"; ok "failed rotation: stack back on the old secret, the new one really removed, and the message says so" $?
+# when the new secret cannot be removed, the message must not claim it was: the stub keeps every secret that is marked in use
+new_case c13b; base_answers; echo "SMTP_HOST=smtp.example.test" >> "$A"; echo "SMTP_FROM=n@example.test" >> "$A"; echo "SMTP_PASSWORD=Alt-Pw" >> "$A"
+run_setup --answers-file "$A" --env-file "$W/.env" >/dev/null
+printf 'tt_smtp_password_' > "$ST/bad_smtp_prefix"; : > "$ST/inuse_all"
+(cd "$W" && ./settings.sh --env-file "$W/.env" secret-rotate smtp --value-file <(printf 'Neu-Pw2')) >"$ROOT/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && [ "$(find "$ST/secrets" -name 'tt_smtp_password_*' | wc -l | tr -d ' ')" -ge 1 ] && has "$ROOT/out" "NOCH VORHANDEN" && ! has "$ROOT/out" "ist entfernt"; ok "a left-over secret is reported as left over, never as removed" $?
+
+# ---- 14. layouts: deploy-branch clone, flat directory, development checkout ---------------------------------------------------
+new_case c14; mkdir -p "$ROOT/c14/clone/deploy/swarm"; cp "$SRC"/*.sh "$SRC/stack.yaml" "$ROOT/c14/clone/deploy/swarm/"
+base_answers
+(cd "$ROOT/c14/clone/deploy/swarm" && ./setup.sh --non-interactive --yes --answers-file "$A") >"$ROOT/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && [ -f "$ROOT/c14/clone/.env" ] && [ ! -e "$ROOT/c14/clone/deploy/swarm/.env" ] && [ ! -e "$ROOT/c14/clone/deploy/swarm/stack.env" ]; ok "deploy-branch clone: setup writes .env in the root of the clone ($rc)" $?
+(cd "$ROOT" && "$ROOT/c14/clone/deploy/swarm/settings.sh" show) >"$ROOT/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && has "$ROOT/out" "$ROOT/c14/clone/.env"; ok "settings.sh finds the root .env from any directory ($rc)" $?
+new_case c14b; mkdir -p "$ROOT/c14b/dev/deploy/swarm"; : > "$ROOT/c14b/dev/Package.swift"; cp "$SRC"/*.sh "$SRC/stack.yaml" "$ROOT/c14b/dev/deploy/swarm/"
+base_answers
+(cd "$ROOT/c14b/dev/deploy/swarm" && ./setup.sh --non-interactive --yes --answers-file "$A") >"$ROOT/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && [ -f "$ROOT/c14b/dev/deploy/swarm/stack.env" ] && [ ! -e "$ROOT/c14b/dev/.env" ]; ok "development checkout: the root .env (Compose) is not touched, stack.env is used ($rc)" $?
+
+# ---- 15. B7: the env inventory in docs/DEPLOYMENT.md names every variable the stack reads --------------------------------------
+vars="$(grep -o '\${[A-Z][A-Z0-9_]*' "$SRC/stack.yaml" | sed 's/^\${//' | sort -u | grep -v '^SECRET_.*_NAME$')"
+missing=""; for v in $vars; do grep -q "\`$v\`" "$SRC/../../docs/DEPLOYMENT.md" || missing="$missing $v"; done
+[ -z "$missing" ]; ok "every stack variable is classified in the inventory (missing:${missing:- none})" $?
 
 echo; echo "$((N - FAILS))/$N passed"; [ "$FAILS" = 0 ]

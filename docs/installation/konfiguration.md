@@ -1,7 +1,7 @@
 # Konfigurationsreferenz
 
 - **Wofür:** Alle Umgebungsvariablen von Timetrack an einer Stelle: Pflicht oder optional, Standardwert, Bedeutung.
-- **Voraussetzungen:** keine; die Werte setzt du in `.env` (Compose) bzw. `stack.env` (Swarm, von `setup.sh` geschrieben, änderbar mit `settings.sh set`).
+- **Voraussetzungen:** keine; die Werte setzt du in `.env` (Compose; beim Swarm schreibt `setup.sh` sie, änderbar mit `settings.sh set`).
 - **Dauer:** zum Nachschlagen.
 
 **Grundregel: leer ist ungesetzt.** Eine leere (oder nur aus Leerzeichen bestehende) Variable verhält sich exakt wie eine nicht gesetzte; sie löst nie einen Start- oder Parse-Fehler aus (`SMTP_PORT=""` gilt als `587`). Ausnahme: `DB_PASSWORD` darf bei MariaDB leer sein. Ebenso zählt der Inhalt `TIMETRACK_PLACEHOLDER_UNSET` (Platzhalter-Secret, siehe [Deployment](../DEPLOYMENT.md), Abschnitt 4) als nicht gesetzt. Deshalb reicht `stack.yaml` **alle** Variablen immer durch, und das Backend entscheidet selbst, was läuft (Entscheidungsmatrix unten).
