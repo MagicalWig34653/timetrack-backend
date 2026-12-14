@@ -20,8 +20,10 @@ Internet ──TLS──> Reverse Proxy (nginx/Traefik, eigene Verwaltung)
 ```
 
 Dateien: [../deploy/swarm/stack.yaml](../deploy/swarm/stack.yaml) (Stack ohne Datenbank-Container),
-[../deploy/swarm/.env.example](../deploy/swarm/.env.example) (alle Variablen mit Beispielwerten),
-[../deploy/swarm/create-secrets.sh](../deploy/swarm/create-secrets.sh) (Docker-Secrets anlegen).
+[../deploy/swarm/stack.env.example](../deploy/swarm/stack.env.example) (Referenz aller Variablen),
+[../deploy/swarm/setup.sh](../deploy/swarm/setup.sh) (Einrichtung: Einstellungen **und** Secrets abfragen, ausrollen),
+[../deploy/swarm/settings.sh](../deploy/swarm/settings.sh) (Einstellungen ändern, Secrets rotieren),
+[../deploy/swarm/update.sh](../deploy/swarm/update.sh) (Updates).
 
 ## 1. Voraussetzungen
 
@@ -35,21 +37,18 @@ Dateien: [../deploy/swarm/stack.yaml](../deploy/swarm/stack.yaml) (Stack ohne Da
 | Vorhandene MariaDB 12.3.3 | Vom Stack aus per TCP erreichbar, TLS empfohlen ([Eigene MariaDB](installation/mariadb.md)). Wird nicht verändert außer um eine neue Datenbank und einen neuen Benutzer. |
 | Container-Image des Backends | Z. B. `ghcr.io/<owner>/timetrack-backend:<tag>` (Veröffentlichung durch Paket W1). Jede Registry geht, die die Knoten erreichen; bei privater Registry `docker login` und `--with-registry-auth`. Selbst bauen: BETRIEB.md Abschnitt 5.1 und 7 (nativer amd64-Build empfohlen). |
 | Gebaute PWA | Teil des Container-Images: Die CI baut das Image aus Backend **und** PWA (Repository `timetrack-pwa`, Referenz `PWA_REF`, Standard `main`). Nichts auf den Knoten zu kopieren; Node wird nur beim Bauen gebraucht, nicht im Betrieb. Selbst bauen: `docker build --build-context pwa-src=../timetrack-pwa -t ... .` (EINRICHTUNG.md). |
-| `openssl`, `curl` auf dem Server | Für `create-secrets.sh` und die Prüfungen. |
+| `openssl`, `curl` auf dem Server | Für `setup.sh` (Zufallsschlüssel) und die Prüfungen. |
 
 Das Backend und die PWA müssen zueinander passen (Vertragsversion). Das Image enthält beides; der PWA-Stand steht im Image-Label `org.opencontainers.image.pwa.revision`. Bauen Sie aus zusammengehörigen Ständen; der Vertrag steht im Kopf von
 [../contracts/openapi.yaml](../contracts/openapi.yaml), der Stand der PWA in deren Repository.
 
 ## 2. Repository-Dateien auf den Server bringen
 
-Sie brauchen nur drei Dateien aus `deploy/swarm/`. Am einfachsten das Repository (oder nur diesen Ordner) auf den Manager-Knoten kopieren:
+Sie brauchen den Ordner `deploy/swarm/` (`stack.yaml`, `setup.sh`, `settings.sh`, `update.sh`, `lib.sh`). Am einfachsten der `deploy`-Branch (unten) oder dieser Ordner per scp/rsync auf den Manager-Knoten. **Es gibt keine Datei, die Sie von Hand ausfüllen müssen:** `setup.sh` fragt alles ab und schreibt `stack.env` (Modus 600, keine Passwörter darin).
 
 ```sh
-mkdir -p ~/timetrack-deploy && cd ~/timetrack-deploy
-# z. B. per scp/rsync: stack.yaml, .env.example, create-secrets.sh
-cp .env.example .env
-chmod 600 .env
-chmod +x create-secrets.sh
+cd ~/timetrack-deploy/deploy/swarm
+./setup.sh           # fragt Einstellungen und Geheimnisse ab, legt Secrets an, rollt aus (Abschnitt 4)
 ```
 
 **Skript und Stack-Datei vom `deploy`-Branch holen.** Der Branch `deploy` enthält nur Betriebsdateien (kein Quellcode) und wird bei jeder Änderung an `deploy/swarm/` automatisch aus `main` neu erzeugt (Workflow `deploy-branch.yml`). Zwei Wege, immer die neueste Fassung von `update.sh` und `stack.yaml` zu haben:
@@ -57,7 +56,7 @@ chmod +x create-secrets.sh
 ```sh
 # a) Klon des Branches (empfohlen): einmal klonen, später nur ziehen
 git clone --branch deploy --single-branch --depth 1 https://github.com/OWNER/timetrack-backend.git timetrack-deploy
-cd timetrack-deploy && git pull --ff-only          # holt die neuesten Skripte; .env liegt daneben und ist nicht im Git
+cd timetrack-deploy && git pull --ff-only          # holt die neuesten Skripte; stack.env liegt daneben und ist nicht im Git
 
 # b) nur das Skript, wenn es schon kopiert vorliegt: ersetzt sich selbst, zeigt vorher die Unterschiede
 ./update.sh --self-update                           # fragt nach, behält die alte Fassung als update.sh.prev
@@ -65,13 +64,13 @@ cd timetrack-deploy && git pull --ff-only          # holt die neuesten Skripte; 
 ./update.sh --self-update --script-ref <Commit>     # einen bestimmten Commit festnageln (Commit-Pin)
 ```
 
-`OWNER` ist der GitHub-Konto-/Organisationsname aus deinem Image (`ghcr.io/OWNER/timetrack-backend`); `--self-update` leitet die Quelle (`raw.githubusercontent.com/OWNER/timetrack-backend/deploy/deploy/swarm/update.sh`) daraus ab, `--script-url` überschreibt sie. Das Skript ersetzt sich nie ungefragt: Es lädt in eine Temporärdatei, prüft Kopfzeile, Version, Endmarke und `bash -n`, zeigt Version, sha256 und `diff`, fragt (außer mit `--yes`) und sichert die alte Fassung. Beim normalen Start weist es nur mit einer Warnung darauf hin, wenn auf dem Branch eine andere Fassung liegt (abschaltbar mit `--no-self-check` oder `UPDATE_SELF_CHECK=0`). Vertrauensanker ist TLS zu GitHub; wer mehr will, pinnt mit `--script-ref` einen geprüften Commit. Nach einem `--self-update` das Skript neu starten. Im Klon liegen die Dateien unter `deploy/swarm/` (dort `./update.sh`, `./create-secrets.sh`, `.env`). `stack.yaml` muss neben `update.sh` liegen (der Klon liefert sie mit); sie wird gebraucht, wenn ein Dienst wiederhergestellt werden muss, optional mit Overlay-Dateien (`--stack-override`, `STACK_OVERRIDE_FILES`). Ein vorhandenes, von Hand gewachsenes Verzeichnis umstellen: nächster Unterabschnitt.
+`OWNER` ist der GitHub-Konto-/Organisationsname aus deinem Image (`ghcr.io/OWNER/timetrack-backend`); `--self-update` leitet die Quelle (`raw.githubusercontent.com/OWNER/timetrack-backend/deploy/deploy/swarm/update.sh`) daraus ab, `--script-url` überschreibt sie. Das Skript ersetzt sich nie ungefragt: Es lädt in eine Temporärdatei, prüft Kopfzeile, Version, Endmarke und `bash -n`, zeigt Version, sha256 und `diff`, fragt (außer mit `--yes`) und sichert die alte Fassung. Beim normalen Start weist es nur mit einer Warnung darauf hin, wenn auf dem Branch eine andere Fassung liegt (abschaltbar mit `--no-self-check` oder `UPDATE_SELF_CHECK=0`). Vertrauensanker ist TLS zu GitHub; wer mehr will, pinnt mit `--script-ref` einen geprüften Commit. Nach einem `--self-update` das Skript neu starten. Im Klon liegen die Dateien unter `deploy/swarm/` (dort `./setup.sh`, `./settings.sh`, `./update.sh`, `stack.env`). `stack.yaml` muss neben `update.sh` liegen (der Klon liefert sie mit); sie wird gebraucht, wenn ein Dienst wiederhergestellt werden muss, optional mit Overlay-Dateien (`--stack-override`, `STACK_OVERRIDE_FILES`). Ein vorhandenes, von Hand gewachsenes Verzeichnis umstellen: nächster Unterabschnitt.
 
-`.env` enthält keine Passwörter, kann aber interne Adressen verraten: nicht ins öffentliche Repository, in ein privates Konfigurations-Repository ist in Ordnung.
+`stack.env` enthält keine Passwörter (nur die Namen der Docker-Secrets), kann aber interne Adressen verraten: nicht ins öffentliche Repository, in ein privates Konfigurations-Repository ist in Ordnung.
 
 ### Bestehendes Verzeichnis auf den deploy-Branch umstellen
 
-Für einen Manager, auf dem schon ein Stack läuft und das Verzeichnis von Hand gewachsen ist (zum Beispiel `create-secrets.sh`, eine umbenannte und selbst veränderte Stack-Datei wie `timetrack-stack.yml`, ein alter `update.sh`, dazu die versteckten Dateien `.env` und `.env.bak`). Ziel: Skripte und Stack-Datei kommen per `git pull --ff-only` bzw. `update.sh --self-update` aus dem Branch `deploy`, die eigenen Änderungen bleiben erhalten, der laufende Stack wird nicht unterbrochen. Der Plan ändert das alte Verzeichnis nie; der Rückweg ist jederzeit der alte `docker stack deploy`-Aufruf. Es ändert sich nichts an Datenbank, Secrets und Daten.
+Für einen Manager, auf dem schon ein Stack läuft und das Verzeichnis von Hand gewachsen ist (zum Beispiel ein altes `create-secrets.sh`, eine umbenannte und selbst veränderte Stack-Datei wie `timetrack-stack.yml`, ein alter `update.sh`, dazu die versteckten Dateien `.env` und `.env.bak`). Ziel: Skripte und Stack-Datei kommen per `git pull --ff-only` bzw. `update.sh --self-update` aus dem Branch `deploy`, die eigenen Änderungen bleiben erhalten, der laufende Stack wird nicht unterbrochen. Der Plan ändert das alte Verzeichnis nie; der Rückweg ist jederzeit der alte `docker stack deploy`-Aufruf. Es ändert sich nichts an Datenbank, Secrets und Daten.
 
 **Was der Branch enthält und was `update.sh` erwartet.** Der Klon hat die Dateien **in Unterordnern**, nicht im Wurzelverzeichnis:
 
@@ -79,13 +78,13 @@ Für einen Manager, auf dem schon ein Stack läuft und das Verzeichnis von Hand 
 |---|---|
 | `deploy/swarm/stack.yaml` | offizielle Stack-Datei (heißt **`stack.yaml`**, nicht `timetrack-stack.yml`) |
 | `deploy/swarm/update.sh` | Update-Skript (Version 2.x) |
-| `deploy/swarm/create-secrets.sh` | Secrets anlegen (`--add-only` für bestehende Stacks) |
-| `deploy/swarm/.env.example` | Vorlage der `.env` |
+| `deploy/swarm/setup.sh`, `settings.sh`, `lib.sh` | Einrichtung (übernimmt auch eine alte `.env` und die `tt_*`-Secrets), Einstellungen und Secret-Rotation |
+| `deploy/swarm/stack.env.example` | Referenz aller Variablen (keine Datei zum Ausfüllen) |
 | `deploy/swarm/override.example.yaml` | Vorlage für ein Overlay mit lokalen Ergänzungen |
 | `deploy/swarm/migrate-dir.sh` | lesender Vergleich alter Dateien mit dem Branch (ändert nichts) |
 | `docs/`, `README.md`, `LICENSE` | Betriebsdokumentation |
 
-`update.sh` sucht die Stack-Datei **nur** unter dem festen Namen `stack.yaml` (neben dem Skript, sonst im aktuellen Verzeichnis) oder über `--stack-file FILE`; sie wird nur gebraucht, wenn der Dienst `timetrack_migrate` fehlt und wiederhergestellt werden muss. Beim normalen Update liest das Skript die Stack-Datei nicht: es schreibt das neue Image in die `.env`, startet den Migrationsjob per `docker service update` und rollt das Backend per `docker service update --image` aus. **Eine veränderte Stack-Datei bleibt daher bei Updates unberührt**, wirkt aber nur, wenn man selbst `docker stack deploy` ausführt. Die `.env` sucht das Skript in `./.env` (aktuelles Verzeichnis), sonst neben dem Skript (`deploy/swarm/.env`) oder über `--env-file FILE`. Pflicht in der `.env` sind `TIMETRACK_IMAGE` (das Skript braucht daraus Registry und Repository), `DB_HOST`, `PUBLIC_BASE_URL`, `WEBAUTHN_RP_ID` und `WEBAUTHN_ORIGIN` (die Stack-Datei verweigert sonst das Rendern). Alles andere ist optional. Die Secrets liegen als Swarm-Secrets (`tt_db_password`, `tt_storage_secret_key`, `tt_vapid_private_key` sowie `tt_smtp_password`, `tt_oidc_client_secret`, `tt_apns_private_key`) im Cluster, **nicht** im Verzeichnis (`create-secrets.sh` liest sie nur einmalig ein und zeigt sie nie wieder); im Klon muss deshalb nichts davon liegen. **Alle sechs müssen im Cluster existieren**, sonst scheitert `docker stack deploy`; die drei optionalen legt `create-secrets.sh --add-only` bei Bedarf als Platzhalter an (Abschnitt 4).
+`update.sh` sucht die Stack-Datei **nur** unter dem festen Namen `stack.yaml` (neben dem Skript, sonst im aktuellen Verzeichnis) oder über `--stack-file FILE`; sie wird nur gebraucht, wenn der Dienst `timetrack_migrate` fehlt und wiederhergestellt werden muss. Beim normalen Update liest das Skript die Stack-Datei nicht: es schreibt das neue Image in die `.env`, startet den Migrationsjob per `docker service update` und rollt das Backend per `docker service update --image` aus. **Eine veränderte Stack-Datei bleibt daher bei Updates unberührt**, wirkt aber nur, wenn man selbst `docker stack deploy` ausführt. Die `.env` sucht das Skript in `./.env` (aktuelles Verzeichnis), sonst neben dem Skript (`deploy/swarm/.env`) oder über `--env-file FILE`. Pflicht in der `.env` sind `TIMETRACK_IMAGE` (das Skript braucht daraus Registry und Repository), `DB_HOST`, `PUBLIC_BASE_URL`, `WEBAUTHN_RP_ID` und `WEBAUTHN_ORIGIN` (die Stack-Datei verweigert sonst das Rendern). Alles andere ist optional. Die Secrets liegen als Swarm-Secrets (`tt_db_password`, `tt_storage_secret_key`, `tt_vapid_private_key` sowie `tt_smtp_password`, `tt_oidc_client_secret`, `tt_apns_private_key`) im Cluster, **nicht** im Verzeichnis (`setup.sh` liest sie nur einmalig ein und zeigt sie nie wieder); im Klon muss deshalb nichts davon liegen. **Alle sechs müssen im Cluster existieren**, sonst scheitert `docker stack deploy`; die drei optionalen legt `setup.sh` bei Bedarf als Platzhalter an (Abschnitt 4).
 
 **Alles steuert die `.env`.** Seit ENV-STACK reicht `stack.yaml` jede Backend-Variable durch (leer = nicht gesetzt) und das Backend entscheidet selbst, welche optionalen Funktionen laufen; ein Block zum Einkommentieren und ein Overlay für APNs, SMTP oder OIDC sind nicht mehr nötig:
 
@@ -123,10 +122,11 @@ cd ~/timetrack-deploy/deploy/swarm && ./update.sh --version       # erwartet: up
 cp -p ~/timetrack/.env ~/timetrack/.env.bak ~/timetrack-deploy/deploy/swarm/
 chmod 600 ~/timetrack-deploy/deploy/swarm/.env
 # Secrets: nichts zu kopieren, sie liegen als Swarm-Secrets im Cluster. Die neue stack.yaml referenziert immer alle sechs;
-# fehlende optionale legt das Skript als Platzhalter an (bestehende bleiben unberührt, nichts wird überschrieben):
+# setup.sh übernimmt die alte .env (wird zu .env.legacy) nach stack.env, lässt vorhandene tt_*-Secrets (auch umbenannte
+# über SECRET_*_NAME) unberührt und legt fehlende optionale als Platzhalter an. Erst der Probelauf, dann ohne --no-deploy:
 cd ~/timetrack-deploy/deploy/swarm
-./create-secrets.sh --add-only --dry-run                  # zeigt, was fehlt
-./create-secrets.sh --add-only
+./setup.sh --dry-run                                      # zeigt, was übernommen und was angelegt würde (ändert nichts)
+./setup.sh --no-deploy                                    # schreibt stack.env, legt nur Fehlendes an, rollt noch nicht aus
 
 # 4. Alt gegen neu vergleichen (lesend; ändert nichts). Der Abschnitt ".env-Vorschlag" nennt die Zeilen, die in die .env gehören
 ./migrate-dir.sh --old-stack ~/timetrack/timetrack-stack.yml --old-env ~/timetrack/.env
@@ -182,68 +182,72 @@ Das Image-Tag aus Schritt 1 notiert zu haben genügt, um jederzeit auf den alten
 
 Ausgelagert auf die Seite **[Eigene MariaDB vorbereiten](installation/mariadb.md)**: Datenbank und Benutzer mit minimalen Rechten (SQL), starkes Passwort, `max_allowed_packet`, TLS-Regeln und Verbindungstest.
 
-## 4. Secrets anlegen
+## 4. Einrichtung und Secrets (`setup.sh`)
 
-Das Backend liest Geheimnisse aus Docker-Secrets (`/run/secrets/...`, Konvention `<NAME>_FILE`, siehe BETRIEB.md Abschnitt 5.4).
-Das Skript erzeugt Zufallswerte lokal, legt Secrets über stdin an, gibt **nie** Werte aus, überschreibt **nie** vorhandene Secrets und bricht vorher ab, wenn eines existiert.
+Das Backend liest Geheimnisse aus Docker-Secrets (`/run/secrets/...`, Konvention `<NAME>_FILE`, siehe BETRIEB.md Abschnitt 5.4). **Alle Geheimnisse gibst du direkt im Skript ein** (versteckte Eingabe, zweimal), keine Passwortdatei: Datenbank-Passwort, SMTP-Passwort, OIDC-Client-Secret, den Pfad des APNs-`.p8`-Schlüssels. Die Zufallsschlüssel (Speicher-Schlüssel, VAPID-Schlüssel) erzeugt das Skript selbst. Werte erscheinen nie in der Ausgabe, nie in der Env-Datei und nie als Docker-Argument (nur über stdin).
 
 ```sh
-# 1. Probelauf: erzeugt und prüft alles im Speicher, legt nichts an und schreibt nichts
-./create-secrets.sh --dry-run --generate-db-password /root/tt-db-password.txt
-
-# 2. Echt: Datenbankpasswort erzeugen UND in eine 0600-Datei schreiben (für CREATE USER),
-#    Speicher- und VAPID-Schlüssel zusätzlich in ein Verzeichnis sichern (für den Passwortmanager)
-mkdir -m 700 /root/tt-keys
-./create-secrets.sh --generate-db-password /root/tt-db-password.txt --save-generated /root/tt-keys
+cd ~/timetrack-deploy/deploy/swarm
+./setup.sh --dry-run          # Probelauf: fragt alles ab, zeigt den Plan, schreibt und legt nichts an
+./setup.sh                    # echt: Abfrage, Zusammenfassung, Secrets anlegen, Migration, Backend starten, /ready prüfen
+./setup.sh --save-generated /root/tt-keys   # zusätzlich die erzeugten Schlüssel in ein 0600-Verzeichnis sichern (Passwortmanager)
 ```
 
-Danach:
+Ablauf: Voraussetzungen (Swarm-Manager) → Stack, Image, Datenbank (Host, Port, Name, Benutzer, TLS, **Passwort**) → öffentliche Adresse, Passkey-RP, Proxy-Netze, Port, Apple-App-IDs → optional E-Mail, OpenID Connect, APNs → Zusammenfassung und Bestätigung → `stack.env` schreiben, Secrets anlegen → Deploy mit 0 Replikaten, Migrationsjob abwarten, Backend starten, `/ready` prüfen. Das Datenbank-Passwort muss zum Datenbank-Benutzer passen (SQL siehe [Eigene MariaDB](installation/mariadb.md)); der Benutzer wird vom Skript nicht angelegt.
 
-1. Passwort für [Eigene MariaDB](installation/mariadb.md) aus `/root/tt-db-password.txt` entnehmen (nicht in den Shell-Verlauf kopieren; Editor öffnen und in die SQL-Sitzung einfügen), dann die **Datei löschen**: `shred -u /root/tt-db-password.txt` (oder `rm`).
-2. `/root/tt-keys/tt_storage_secret_key` und `tt_vapid_private_key` in den Passwortmanager übernehmen und das Verzeichnis löschen. **Docker zeigt Secret-Werte nie wieder an.**
-3. Prüfen: `docker secret ls` zeigt `tt_db_password`, `tt_storage_secret_key`, `tt_vapid_private_key`.
+Ohne Terminal (Automatisierung, Tests): `./setup.sh --non-interactive --yes --answers-file antworten.env` mit `KEY=VALUE`-Zeilen (die Namen der `stack.env`, dazu `PUBLIC_DOMAIN`, `DB_PASSWORD`, `SMTP_PASSWORD`, `OIDC_CLIENT_SECRET`, `APNS_KEY_SOURCE`; jedes Geheimnis auch als `<KEY>_FILE`). Die Datei wird gelesen, nie ausgeführt; danach löschen. Wiederholter Aufruf ist idempotent: vorhandene Secrets und Werte bleiben, `--reconfigure` fragt alles erneut ab.
 
-Weitere Optionen: `--db-password-file DATEI` (vorhandenes Passwort), `--smtp-password-file`, `--oidc-client-secret-file`, `--apns-private-key-file`, `--prefix` (anderer Namensprefix), `--no-placeholders`, `--name-suffix`. Ohne `--db-password-file`/`--generate-db-password` fragt das Skript das Passwort ohne Echo ab.
+**Bestehender Stack (Migration).** Liegt neben dem Skript noch eine alte `.env` und existieren die alten Secrets (`tt_db_password`, `tt_storage_secret_key`, `tt_vapid_private_key`, optional `tt_smtp_password`, `tt_oidc_client_secret`, `tt_apns_private_key`, auch umbenannte über `SECRET_*_NAME`), dann übernimmt `setup.sh` die Werte nach `stack.env`, **fasst kein vorhandenes Secret an** (Docker-Secrets sind unveränderlich) und benennt die alte Datei in `.env.legacy` um. Läuft der Stack schon, bleiben Image und Replikazahl des Backends erhalten; ein Versionswechsel geht über `update.sh`. `create-secrets.sh` gibt es nicht mehr.
 
 | Secret | Inhalt | Folge des Verlusts |
 | --- | --- | --- |
-| `tt_db_password` | Passwort des DB-Benutzers | Neues Passwort setzen und neues Secret anlegen; kein Datenverlust. |
-| `tt_storage_secret_key` | Base64 von 32 Zufallsbytes (AES-256-GCM) | **Gespeicherte S3-Zugangsdaten nicht mehr entschlüsselbar**: S3-Dateien unlesbar (HTTP 503 `storage_unavailable`), bis ein Admin die S3-Daten neu einträgt. DB und lokale Dateien nicht betroffen. Auch **nicht ohne Not rotieren**. Wird S3 nie verwendet, ist der Schaden gering, der Schlüssel muss aber gesetzt sein. |
-| `tt_vapid_private_key` | P-256-Schlüssel (32 Byte, Base64url) | Push-Abonnements ungültig; Geräte müssen neu abonnieren. |
-| `tt_smtp_password`, `tt_oidc_client_secret` | nur falls genutzt, sonst Platzhalter | Neu eintragen. |
-| `tt_apns_private_key` | nur falls APNs genutzt (sonst Platzhalter): PEM-Text des Apple-`.p8`-Schlüssels (EC P-256) | Push an die Apple-Apps fällt aus; Schlüssel bei Apple neu erzeugen (oder aus dem Passwortmanager) und als neues Secret anlegen. |
+| `tt_db_password` | Passwort des DB-Benutzers (eingegeben) | Neues Passwort setzen und per `settings.sh secret-rotate db` einspielen; kein Datenverlust. |
+| `tt_storage_secret_key` | Base64 von 32 Zufallsbytes (AES-256-GCM), erzeugt | **Gespeicherte S3-Zugangsdaten und Gruppen-Linktokens nicht mehr entschlüsselbar**: S3-Dateien unlesbar (HTTP 503 `storage_unavailable`), bis ein Admin die S3-Daten neu einträgt. DB und lokale Dateien nicht betroffen. **Nicht ohne Not rotieren** (das Skript verlangt dafür `--accept-data-loss`). Wird S3 nie verwendet, ist der Schaden gering, der Schlüssel muss aber gesetzt sein. |
+| `tt_vapid_private_key` | P-256-Schlüssel (32 Byte, Base64url), erzeugt | Push-Abonnements ungültig; Geräte müssen neu abonnieren. |
+| `tt_smtp_password`, `tt_oidc_client_secret` | eingegeben, nur falls genutzt, sonst Platzhalter | Neu eintragen (`secret-rotate`). |
+| `tt_apns_private_key` | nur falls APNs genutzt (sonst Platzhalter): PEM-Text des Apple-`.p8`-Schlüssels (EC P-256) | Push an die Apple-Apps fällt aus; Schlüssel bei Apple neu erzeugen (oder aus dem Passwortmanager) und per `secret-rotate apns --value-file` einspielen. |
 
-**Platzhalter für optionale Secrets (ENV-STACK).** `stack.yaml` referenziert `tt_smtp_password`, `tt_oidc_client_secret` und `tt_apns_private_key` immer, weil Swarm einen Stack mit nicht vorhandenen Secrets nicht ausrollt. `create-secrets.sh` legt deshalb jedes dieser drei, das nicht mit einem echten Wert angelegt wird, als **Platzhalter** an (Inhalt `TIMETRACK_PLACEHOLDER_UNSET`, Docker erlaubt keine leeren Secrets). Der Einstiegspunkt des Images und das Backend behandeln Platzhalter wie „nicht gesetzt“; die Funktion bleibt aus. Beim ersten Anlegen geschieht das automatisch; für einen bestehenden Stack:
+**Platzhalter für optionale Secrets.** `stack.yaml` referenziert `tt_smtp_password`, `tt_oidc_client_secret` und `tt_apns_private_key` immer, weil Swarm einen Stack mit nicht vorhandenen Secrets nicht ausrollt. `setup.sh` legt deshalb jedes dieser drei, das nicht mit einem echten Wert angelegt wird, als **Platzhalter** an (Inhalt `TIMETRACK_PLACEHOLDER_UNSET`, Docker erlaubt keine leeren Secrets). Der Einstiegspunkt des Images und das Backend behandeln Platzhalter wie „nicht gesetzt“. Eine Funktion später einschalten: Variablen mit `settings.sh set …` setzen, das echte Geheimnis mit `settings.sh secret-rotate <smtp|oidc|apns>` einspielen (ersetzt den Platzhalter).
+
+### Inventur der Stack-Variablen (`stack.env`)
+
+`setup.sh` schreibt nur Werte, die vom Standard abweichen oder zwingend sind; alles andere bleibt dem Standard der Vorlage überlassen.
+
+| Klasse | Variablen | Behandlung |
+|---|---|---|
+| Wird abgefragt (Pflicht) | `TIMETRACK_IMAGE`, `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_TLS`, `PUBLIC_BASE_URL`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN` (letzte drei aus `PUBLIC_DOMAIN` abgeleitet), `TRUSTED_PROXY_CIDRS`, `PUBLISHED_PORT`, `VAPID_SUBJECT`, `APPLE_APP_IDS` | Abfrage mit Prüfung; Domain einmal, Rest abgeleitet |
+| Optionale Blöcke | `SMTP_*`, `OIDC_*`, `APNS_*` samt zugehörigem Secret | Nur bei „ja“ abgefragt, sonst Platzhalter-Secret und Funktion aus |
+| In der Betriebs-Oberfläche denkbar (später) | `SESSION_TTL_HOURS`, `SESSION_IDLE_HOURS`, `PWA_CSP_MODE`, `MODULES_DISABLED`, Aufbewahrungsfristen (`*_RETENTION_DAYS`), `NOTIFICATIONS_ENABLED`, `WEB_PUSH_ENABLED` | Bleiben in `stack.env`; das Backend hat noch keine Einstellungen in der Datenbank. `settings.sh set` ändert sie geprüft |
+| Fest im Code / Standard | `DB_POOL_*`, `DB_KEEPALIVE_SECONDS`, `HSTS_MAX_AGE_SECONDS`, `MAINTENANCE_INTERVAL_MINUTES`, `IMPORT_JOB_TIMEOUT_HOURS`, `STORAGE_ORPHAN_GRACE_HOURS`, `LOG_TIMESTAMPS`, `WEBAUTHN_RP_NAME`, `STORAGE_LOCAL_ROOT` | Standard im Backend; nur bei Bedarf per `settings.sh set` |
+| Abgeleitet | `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`, `PUBLIC_BASE_URL`, `*_ENABLED` der optionalen Blöcke | aus Domain bzw. gesetzten Werten |
+| Betrieb | `BACKEND_REPLICAS`, `BACKEND_PLACEMENT`, `TRUSTED_PROXY_HEADER`, `PUSH_ALLOWED_HOSTS` | Standard; `setup.sh`/`settings.sh apply` erhalten laufendes Image und Replikazahl |
+| Veraltet | alte `.env` neben dem Skript | wird zu `stack.env`, Original als `.env.legacy` |
+
+### Einstellungen ändern und Secrets rotieren (`settings.sh`)
 
 ```sh
-./create-secrets.sh --add-only --dry-run     # zeigt, welche Platzhalter fehlen; ändert nichts
-./create-secrets.sh --add-only               # legt nur fehlende an; vorhandene (auch echte) Secrets bleiben unberührt, idempotent
+./settings.sh show                                  # Einstellungen und Zustand aller Secrets (nur Namen, nie Werte)
+./settings.sh set PUBLISHED_PORT=19090 SMTP_HOST=smtp.example.org   # geprüfte Änderung (nur Variablen, die stack.yaml liest)
+./settings.sh apply                                 # ausrollen; laufendes Image und Replikazahl bleiben
+./settings.sh secret-rotate smtp                    # neues Passwort eingeben (versteckt), ausrollen, altes Secret entfernen
+./settings.sh secret-rotate apns --value-file AuthKey_XXXX.p8
+./settings.sh secret-rotate db                      # Hinweis auf ALTER USER, dann ausrollen
+./settings.sh secret-rotate vapid --yes             # neuer Zufallsschlüssel (Push-Abos werden ungültig)
+./settings.sh secret-rotate storage --accept-data-loss
 ```
 
-Ein Platzhalter lässt sich nicht an Ort und Stelle durch einen echten Wert ersetzen (Docker-Secrets sind unveränderlich). Für eine Funktion, die später dazukommt, legst du das echte Secret unter neuem Namen an und zeigst die Stack-Datei darauf; das Skript druckt die nötige Zeile:
-
-```sh
-./create-secrets.sh --add-only --oidc-client-secret-file /pfad/secret.txt --name-suffix _2
-#  -> created secret: tt_oidc_client_secret_2
-#  -> add to .env:  SECRET_OIDC_CLIENT_SECRET_NAME=tt_oidc_client_secret_2
-# Zeile in die .env, OIDC_ISSUER/OIDC_CLIENT_ID setzen, dann: docker stack deploy ...
-```
-
-Bewertung der Alternativen: `docs/handoffs/ENV-STACK.md`.
+Docker-Secrets sind unveränderlich. Die Rotation legt `<Name>_<UTC-Zeitstempel>` an, trägt den Namen in `stack.env` ein (`SECRET_*_NAME`), rollt aus, wartet auf das Backend und entfernt danach das alte Secret (nur wenn es nicht mehr benutzt wird; sonst Hinweis). Schlägt das Ausrollen fehl, zeigt `stack.env` wieder auf das alte Secret und das neue wird entfernt. Der Pfad im Container (`/run/secrets/tt_...`) bleibt gleich. Bei `db` muss das neue Passwort auch in der Datenbank gesetzt werden (`ALTER USER`); das Skript nennt den Befehl ohne den Wert und wartet im Terminal darauf.
 
 **APNs-Push für die Apple-Apps (optional, ADR-0030).** Ohne diese Schritte bleibt APNs aus (`apnsAvailable:false`), das ist der Normalfall. Aktivieren:
 
 1. Den `.p8`-Schlüssel im Apple-Developer-Konto erzeugen (APNs-Schlüssel) und als Datei sicher ablegen; Key-ID und Team-ID notieren. Den Schlüssel nie ins Repository legen.
-2. Secret anlegen: `./create-secrets.sh --apns-private-key-file /pfad/AuthKey_XXXX.p8` (bei einem bestehenden Stack **mit `--add-only`**, sonst bricht das Skript ab, weil `tt_db_password`, `tt_storage_secret_key` und `tt_vapid_private_key` schon existieren und nie überschrieben werden: `./create-secrets.sh --add-only --apns-private-key-file …`; erst `--dry-run`). Existiert `tt_apns_private_key` schon als Platzhalter, verweigert das Skript das Überschreiben und nennt `--name-suffix _2` (siehe oben). Das Skript prüft mit openssl, ohne etwas auszugeben, dass die Datei ein unverschlüsselter EC-P-256-Schlüssel im PEM-Format ist, übergibt den Inhalt per stdin und überschreibt nie ein vorhandenes Secret. Danach die Datei aus dem Arbeitsverzeichnis entfernen (Kopie im Passwortmanager).
-3. `stack.yaml` bleibt unverändert (das Secret und die Variablen sind schon durchgereicht).
-4. In `.env` `APNS_KEY_ID`, `APNS_TEAM_ID` (je 10 Zeichen) und `APNS_BUNDLE_IDS` (kommagetrennt) setzen; alle vier Werte inklusive Schlüssel sind nötig. Unvollständig: im automatischen Modus (`APNS_ENABLED` leer) bleibt APNs aus und das Log warnt mit den fehlenden Variablen; mit `APNS_ENABLED=true` startet das Backend nicht und nennt sie.
-5. Stack neu ausrollen (Variablen: Abschnitt 6). **Wichtig:** `deploy/swarm/update.sh` ab 2.3.0 erkennt Konfigurationsdrift und stoppt. Nach Prüfung mit `--apply-stack-drift` erneut starten, damit die Stack-Konfiguration übernommen wird; dafür ist ein Stack-Deploy nötig. Prüfen: der Administrator sieht unter „Push (Apple)“ (`/admin/apns`) die Einstellungen und kann die Verbindung zu Apple prüfen; außerdem `GET /api/v1/push/config` meldet `apnsAvailable:true` (angemeldete Sitzung). Eine echte Zustellung ist erst mit den Apple-Apps und einem Testgerät prüfbar.
+2. `./settings.sh set APNS_KEY_ID=… APNS_TEAM_ID=… APNS_BUNDLE_IDS=com.example.timetrack` (je 10 Zeichen für Key-ID und Team-ID, Bundle-IDs kommagetrennt); alle vier Werte inklusive Schlüssel sind nötig. Unvollständig: im automatischen Modus (`APNS_ENABLED` leer) bleibt APNs aus und das Log warnt mit den fehlenden Variablen; mit `APNS_ENABLED=true` startet das Backend nicht und nennt sie.
+3. `./settings.sh secret-rotate apns --value-file /pfad/AuthKey_XXXX.p8` (ersetzt den Platzhalter und rollt aus). Die Datei danach löschen.
+4. Prüfen: der Administrator sieht unter „Push (Apple)“ (`/admin/apns`) die Einstellungen und kann die Verbindung zu Apple prüfen; außerdem `GET /api/v1/push/config` meldet `apnsAvailable:true` (angemeldete Sitzung). Eine echte Zustellung braucht ein Gerät (Prüfung mit dem Apple-Repository).
 
 **VAPID-Schlüssel**: Das Backend bringt keinen Befehl dafür mit (die CLI kennt nur `serve`, `migrate`, `bootstrap-admin`, `maintenance`).
 Das Skript erzeugt ihn mit dem dokumentierten openssl-Verfahren: `openssl ecparam -name prime256v1 -genkey -noout | openssl ec -outform DER | tail -c +8 | head -c 32 | base64 | tr '+/' '-_' | tr -d '=\n'`
 (roher Skalar, 43 Zeichen Base64url ohne Padding). Der öffentliche Schlüssel ergibt sich daraus; die PWA holt ihn über `GET /api/v1/push/config`.
-
-Secrets sind unveränderlich. Rotation: neues Secret mit anderem Namen anlegen (`--name-suffix` für die optionalen, sonst `--prefix`), den Namen in der `.env` setzen (`SECRET_DB_PASSWORD_NAME`, `SECRET_STORAGE_KEY_NAME`, `SECRET_VAPID_KEY_NAME`, `SECRET_SMTP_PASSWORD_NAME`, `SECRET_OIDC_CLIENT_SECRET_NAME`, `SECRET_APNS_KEY_NAME`), neu ausrollen, das alte entfernen. Der Pfad im Container (`/run/secrets/tt_...`) bleibt gleich.
 
 ## 5. Port und Netzwerk
 
@@ -263,9 +267,9 @@ docker network inspect ingress --format '{{range .IPAM.Config}}{{.Subnet}} {{end
 
 Sie können den Stack alternativ an ein gemeinsames Overlay-Netz mit einem Proxy im Swarm hängen. Dafür ergänzen Sie im Stack ein externes Netz und `networks:` am Dienst; das ist nicht die Voreinstellung und nicht erprobt.
 
-## 6. Variablen eintragen (`.env`)
+## 6. Variablen eintragen (`stack.env`)
 
-Alle Variablen mit Pflicht/optional, Standardwert und Bedeutung stehen in der **[Konfigurationsreferenz](installation/konfiguration.md)**. Für den Swarm gilt zusätzlich: Öffne `.env` (Vorlage `.env.example`) und ersetze die Beispielwerte; **Pflicht** sind die ersten Zeilen (`TIMETRACK_IMAGE`, `DB_HOST`, `PUBLIC_BASE_URL`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`); `VAPID_SUBJECT` sollte gesetzt sein (sonst bleibt Web Push aus). Jede Variable des Backends ist in der Vorlage enthalten und wird immer durchgereicht; **leer bedeutet „nicht gesetzt“**. Optionale Funktionen (SMTP, OIDC, APNs, Web Push, Apple-App-IDs) haben je einen Schalter `<FUNKTION>_ENABLED` (`true` = muss laufen, sonst Startfehler; `false` = aus; leer = automatisch an, wenn die Pflichtwerte gesetzt sind). Das Backend loggt beim Start eine Übersicht aller Funktionen (an/aus und warum, ohne Geheimnisse). Die Datei wird von der Shell eingelesen (`set -a; . ./.env; set +a`): keine Leerzeichen um `=`, Werte mit Leerzeichen in Anführungszeichen. Das Backend loggt bei ungültiger Konfiguration einen Fehler mit dem Namen der Variable (z. B. `Invalid configuration for WEBAUTHN_RP_ID: must be a lowercase hostname`) und startet nicht.
+Alle Variablen mit Pflicht/optional, Standardwert und Bedeutung stehen in der **[Konfigurationsreferenz](installation/konfiguration.md)**. Für den Swarm gilt zusätzlich: Öffne `.env` (Vorlage `.env.example`) und ersetze die Beispielwerte; **Pflicht** sind die ersten Zeilen (`TIMETRACK_IMAGE`, `DB_HOST`, `PUBLIC_BASE_URL`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`); `VAPID_SUBJECT` sollte gesetzt sein (sonst bleibt Web Push aus). Jede Variable des Backends ist in der Vorlage enthalten und wird immer durchgereicht; **leer bedeutet „nicht gesetzt“**. Optionale Funktionen (SMTP, OIDC, APNs, Web Push, Apple-App-IDs) haben je einen Schalter `<FUNKTION>_ENABLED` (`true` = muss laufen, sonst Startfehler; `false` = aus; leer = automatisch an, wenn die Pflichtwerte gesetzt sind). Das Backend loggt beim Start eine Übersicht aller Funktionen (an/aus und warum, ohne Geheimnisse). Die Datei wird von der Shell eingelesen (`set -a; . ./stack.env; set +a`): keine Leerzeichen um `=`, Werte mit Leerzeichen in Anführungszeichen. Das Backend loggt bei ungültiger Konfiguration einen Fehler mit dem Namen der Variable (z. B. `Invalid configuration for WEBAUTHN_RP_ID: must be a lowercase hostname`) und startet nicht.
 
 Dateispeicher in der Datenbank: Der Stack hat **keine Volumes**. Hochgeladene Dateien liegen in der Datenbank (und damit im DB-Backup). Stelle nach dem ersten Login im Admin-Bereich bei den Speicherregeln „alles → Datenbank“ ein und setze ein globales Upload-Limit (Beispiel: 50 MiB). Die Speicherart „Lokal“ steht im Stack nicht zur Verfügung (kein beschreibbarer Pfad, Root-Dateisystem schreibgeschützt); S3 ist über den Admin-Bereich weiterhin möglich.
 
@@ -275,7 +279,7 @@ Reihenfolge: **Migration → Dienst → Gesundheitsprüfung.** Swarm kennt keine
 
 ```sh
 cd ~/timetrack-deploy
-set -a; . ./.env; set +a
+set -a; . ./stack.env; set +a
 
 # 1. Darstellung prüfen (bereitet nichts vor; fehlende Pflichtvariablen werden benannt)
 docker stack config -c stack.yaml > /dev/null && echo "Konfiguration ok"
@@ -391,7 +395,7 @@ Kurzfassung mit Compose und Swarm: [Aktualisieren und Migrationen](UPDATE.md). V
 
 ```sh
 cd ~/timetrack-deploy
-set -a; . ./.env; set +a
+set -a; . ./stack.env; set +a
 export NEUES_IMAGE=ghcr.io/OWNER/timetrack-backend:1.1.0    # neue Version; in .env nachführen
 
 # 1. Migration zuerst (idempotent; ohne offene Migrationen passiert nichts)
@@ -415,7 +419,7 @@ Manueller Rollback des Images: `docker service rollback timetrack_backend`. **Da
 
 ```sh
 cd ~/timetrack-deploy
-set -a; . ./.env; set +a
+set -a; . ./stack.env; set +a
 export TIMETRACK_IMAGE="$(docker service inspect timetrack_backend --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' | sed 's/@sha256:.*//')"
 export BACKEND_REPLICAS="$(docker service inspect timetrack_backend --format '{{.Spec.Mode.Replicated.Replicas}}')"
 docker stack deploy --with-registry-auth --resolve-image never -c stack.yaml timetrack   # legt timetrack_migrate neu an
@@ -523,7 +527,7 @@ Voraussetzung zusätzlich: `jq`. Das Skript rendert `stack.yaml`, die exportiert
 
 ```bash
 deploy/swarm/update.sh --status
-deploy/swarm/create-secrets.sh --add-only  # falls externe Secrets fehlen
+deploy/swarm/setup.sh --no-deploy         # falls externe Secrets fehlen (legt nur Fehlendes an)
 # Stack und sämtliche Overlays vorher prüfen:
 deploy/swarm/update.sh --apply-stack-drift --tag sha-6c074f7
 ```
