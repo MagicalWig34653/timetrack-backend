@@ -84,6 +84,14 @@ sys.stdout.write(out.decode("utf-8", "replace")); sys.exit(os.waitstatus_to_exit
 PY
 pty() { PTY_ANSWERS="$1" python3 -I "$ROOT/ptydrive.py" "${@:2}"; } # answers cwd script args...
 
+with_env() { # like the guide: export the .env of the clone, then run the command
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENVF"
+  set +a
+  "$@"
+}
+
 DBPW="Wegwerf-DB-Passwort-$$"
 WRONGPW="Falsches-DB-Passwort-$$"
 export SETUP_HEALTH_WAIT=120 SETUP_MIGRATE_WAIT=150 SETUP_BACKEND_WAIT=240
@@ -163,7 +171,7 @@ docker service update --replicas 1 timetrack_backend >/dev/null 2>&1; wait_ready
 old_storage_id="$(docker secret inspect tt_storage_secret_key --format '{{.ID}}' 2>/dev/null)"
 old_image="$(docker service inspect timetrack_backend --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' | sed 's/@sha256:.*//')"
 # step 1: back up the directory and note the actual state
-BK="$ROOT/timetrack.backup"; cp -a "$OLD" "$BK"; ls -a "$BK" | grep -q '^\.env$' && ls -a "$BK" | grep -q '^\.env\.bak$'; ok "step 1: backup contains .env and .env.bak" $?
+BK="$ROOT/timetrack.backup"; cp -a "$OLD" "$BK"; [ -f "$BK/.env" ] && [ -f "$BK/.env.bak" ]; ok "step 1: backup contains .env and .env.bak" $?
 # step 2: the branch in a NEW neighbour directory
 make_deploy_clone "$ROOT/timetrack-deploy2"; ok "step 2: deploy branch cloned next to the old directory" $?
 W="$ROOT/timetrack-deploy2/deploy/swarm"; ENVF="$ROOT/timetrack-deploy2/.env"
@@ -183,12 +191,12 @@ ls "$ROOT/timetrack-deploy2"/.env.bak.* >/dev/null 2>&1; ok "step 3: a copy of t
 (cd "$W" && ./migrate-dir.sh --old-stack "$OLD/timetrack-stack.yml" --old-env "$OLD/.env") >"$ROOT/mig_cmp.out" 2>&1; rc=$?
 ok "step 4: migrate-dir.sh compares the old and the new files (rc=$rc)" "$([ "$rc" -le 1 ] && echo 0 || echo 1)"
 # step 6: the rendered configuration
-( cd "$W" && set -a && . "$ENVF" && set +a && docker stack config -c stack.yaml >"$ROOT/neu.yml" 2>"$ROOT/neu.err" ); ok "step 6: docker stack config renders the new file with the .env of the clone root" $?
+( cd "$W" && with_env docker stack config -c stack.yaml >"$ROOT/neu.yml" 2>"$ROOT/neu.err" ); ok "step 6: docker stack config renders the new file with the .env of the clone root" $?
 # step 7: status of the new directory
 (cd "$W" && ./update.sh --status --no-self-check) >"$ROOT/status2.out" 2>&1
 grep -q "^Env-Datei: *$ENVF\|^Env-Datei: .*timetrack-deploy2/\.env" "$ROOT/status2.out" && ! grep -q 'Keine .env gefunden' "$ROOT/status2.out"; ok "step 7: update.sh --status finds the .env in the clone root" $?
 # step 8: deploy with the new file (the guide exports the .env first); the image stays the one that runs
-( cd "$W" && set -a && . "$ENVF" && set +a && docker stack deploy --with-registry-auth --resolve-image never -c stack.yaml timetrack ) >"$ROOT/mig_deploy.out" 2>&1; ok "step 8: docker stack deploy with the new stack.yaml" $?
+( cd "$W" && with_env docker stack deploy --with-registry-auth --resolve-image never -c stack.yaml timetrack ) >"$ROOT/mig_deploy.out" 2>&1; ok "step 8: docker stack deploy with the new stack.yaml" $?
 wait_ready; ok "step 8: the backend is ready after the deploy with the new file" $?
 [ "$(docker secret inspect tt_storage_secret_key --format '{{.ID}}')" = "$old_storage_id" ]; ok "step 8: the storage secret is still the old one" $?
 (cd "$W" && ./update.sh --status --no-self-check) >"$ROOT/status3.out" 2>&1
