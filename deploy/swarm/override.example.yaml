@@ -1,7 +1,7 @@
 # Example overlay for stack.yaml, ONLY for special cases that .env cannot express: additional networks, labels, resource
 # limits, volumes. All features (SMTP, OIDC, APNs, push, files, modules ...) are controlled through .env, not here.
 # Copy to override.yaml (not tracked) and keep only what you need. Usage:
-#   set -a; . ./.env; set +a
+#   set -a; . ./stack.env; set +a
 #   docker stack config -c stack.yaml -c override.yaml          # shows the merged result, deploys nothing
 #   docker stack deploy --with-registry-auth -c stack.yaml -c override.yaml timetrack
 # update.sh needs the same files only to recreate a missing migrate service: STACK_OVERRIDE_FILES=override.yaml

@@ -15,7 +15,7 @@ Architektur der Speicherung: [ARCHITEKTUR.md](ARCHITEKTUR.md), Abschnitt 6.
 | `STORAGE_SECRET_KEY` | Docker-Secret `tt_storage_secret_key` | getrennt, z. B. Passwortmanager | **nein, nie** |
 | `VAPID_PRIVATE_KEY` | Docker-Secret `tt_vapid_private_key` | getrennt | **nein, nie** |
 | DB-Passwort, `SMTP_PASSWORD`, `OIDC_CLIENT_SECRET` | Docker-Secrets | getrennt (wiederherstellbar durch neues Passwort, kein Datenverlust) | **nein, nie** |
-| Stack-Variablen (`.env`), Proxy-Konfiguration | Betreiber | im Konfigurations-Repository des Betreibers | nein |
+| Stack-Variablen (`stack.env`), Proxy-Konfiguration | Betreiber | im Konfigurations-Repository des Betreibers | nein |
 | Gebaute PWA, Image | Registry, PWA-Repo | reproduzierbar aus den Quellen | nein |
 
 Optionale Härtung der Speicher-Einstellungen (SEC-09, Review 01.11.2026): Ohne Angabe darf ein Administrator jeden `http(s)`-Endpunkt und jedes beschreibbare Verzeichnis eintragen (Betreiberrisiko bei kompromittiertem Admin-Konto: Anfragen in interne Netze, Schreiben außerhalb des Datenverzeichnisses). Wer das einschränken will, setzt Umgebungsvariablen: `STORAGE_S3_ALLOWED_HOSTS` (kommagetrennte Hostnamen, exakter Vergleich ohne Beachtung der Groß-/Kleinschreibung) und `STORAGE_LOCAL_ROOT` (Verzeichnis, unterhalb dessen der lokale Speicherpfad liegen muss, nach Auflösen von Symlinks). Gespeicherte Einstellungen außerhalb der Liste werden nicht mehr benutzt (`storage_unavailable`). Weiterleitungen des S3-Clients bleiben unverändert (der Vapor-Client folgt ihnen; mit gesetzter Host-Liste bleibt nur der erste Host kontrolliert).
@@ -131,7 +131,7 @@ gegen einen Host-Pfad oder ein Bind-Mount, für ein benanntes Volume ein Hilfsco
 
 ## 5. Swarm-Stack (`deploy/swarm/stack.yaml`)
 
-Produktionsvorlage ohne Datenbank-Container (Stand D2: zusätzlich dokumentierte Variablen, Skript `create-secrets.sh`), **nicht in einem Swarm deployt** (kein Swarm vorhanden, nichts provisioniert). Geprüft ist die
+Produktionsvorlage ohne Datenbank-Container (Stand D2: zusätzlich dokumentierte Variablen, Skripte `setup.sh`/`settings.sh`), **nicht in einem Swarm deployt** (kein Swarm vorhanden, nichts provisioniert). Geprüft ist die
 Darstellung per `docker stack config` und das Containerverhalten per `scripts/test-image-smoke.sh` (Abschnitt 5.5).
 
 Dienste: `migrate` (einmaliger Job, `replicated-job`, nur DB-Zugang) und `backend` (`AUTO_MIGRATE=false`).
@@ -146,20 +146,19 @@ docker buildx build --platform linux/amd64,linux/arm64 -t registry.example.test/
 
 # (kein vorab angelegtes Netz nötig: der Port wird per Routing Mesh auf jedem Knoten veröffentlicht, PUBLISHED_PORT)
 
-# Secrets: bequemer und mit Prüfungen per deploy/swarm/create-secrets.sh (--dry-run, überschreibt nie). Manuell (Werte über stdin, nie als Argument):
+# Secrets: bequemer und mit Prüfungen per deploy/swarm/setup.sh (--dry-run, Eingabe verdeckt, überschreibt nie). Manuell (Werte über stdin, nie als Argument):
 openssl rand -base64 32                    | docker secret create tt_storage_secret_key -
 openssl ecparam -name prime256v1 -genkey -noout | openssl ec -outform DER 2>/dev/null | tail -c +8 | head -c 32 | base64 | tr '+/' '-_' | tr -d '=\n' | docker secret create tt_vapid_private_key -
 docker secret create tt_db_password /pfad/zur/datei-mit-dem-db-passwort
 ```
 
 Außerdem: leere Datenbank samt Benutzer auf dem MariaDB-Server, die gebaute PWA ist im Image enthalten (kein Kopieren auf den Knoten), und
-`deploy/swarm/.env.example` nach `.env` kopieren und ausfüllen. Docker-Secrets sind unveränderlich: zum Rotieren neues Secret
-mit neuem Namen anlegen, Stack-Datei anpassen, neu ausrollen. `STORAGE_SECRET_KEY` nie rotieren, ohne S3-Zugangsdaten neu einzutragen.
+`deploy/swarm/setup.sh` schreibt `stack.env` (Vorlage `stack.env.example`). Docker-Secrets sind unveränderlich: `settings.sh secret-rotate` legt ein neues Secret mit neuem Namen an, stellt um und entfernt das alte. `STORAGE_SECRET_KEY` nie rotieren, ohne S3-Zugangsdaten neu einzutragen.
 
 ### 5.2 Erstes Deployment und Updates
 
 ```sh
-set -a; . deploy/swarm/.env; set +a
+set -a; . deploy/swarm/stack.env; set +a
 docker stack config -c deploy/swarm/stack.yaml >/dev/null        # Darstellung prüfen
 docker stack deploy --with-registry-auth -c deploy/swarm/stack.yaml timetrack
 docker service logs timetrack_migrate                            # je Migration eine Zeile "Finished prepare"; Job-Status "Complete"
@@ -238,7 +237,7 @@ Einrichtung:
 1. Netz des Proxys bestimmen, so eng wie möglich. Hinter dem Routing Mesh ist das das Subnetz des `ingress`-Netzes:
    `docker network inspect ingress --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}'`. Ein ganzes Netz zu vertrauen ist nur dann sicher, wenn dort ausschließlich der Proxy (und keine
    anderen, von Angreifern erreichbaren Dienste) Verbindungen zum Backend aufbauen kann. Besser ist ein eigenes Netz nur für Proxy und Backend oder die feste Proxy-Adresse als `/32`.
-2. `TRUSTED_PROXY_CIDRS=<Netz>[,<Netz>...]` in `.env` (bzw. `.env`) setzen; optional `TRUSTED_PROXY_HEADER`. Ein ungültiger Eintrag verhindert den Start (Fehler nennt den Schlüssel).
+2. `TRUSTED_PROXY_CIDRS=<Netz>[,<Netz>...]` in `stack.env` (bzw. `.env` bei Compose) setzen; optional `TRUSTED_PROXY_HEADER`. Ein ungültiger Eintrag verhindert den Start (Fehler nennt den Schlüssel).
 3. Prüfen: Zwei Clients nacheinander gegen den Proxy (`POST /api/v1/auth/login/options`, mehr als 60-mal von Client A) dürfen Client B nicht sperren.
 4. Prüfen (Firewall): Ein direkter Aufruf des Knoten-Ports von einem anderen Rechner (nicht dem Proxy) muss scheitern. Gelingt er, setzt ein gefälschter Header (`curl -H 'X-Forwarded-For: 203.0.113.9' http://<Knoten>:18080/…`, mehr als 60-mal mit wechselnden Werten) den Zähler zurück: dann ist die Firewall unvollständig. Der Zähler darf durch wechselnde Header nicht umgangen werden.
 
@@ -264,7 +263,7 @@ Startet die PWA im Browser nicht mehr (Hinweis „Bitte Seite neu laden“, Kons
 | `report-only` | dieselbe Richtlinie nur als `Content-Security-Policy-Report-Only` (der Browser blockiert nichts und meldet Verstöße in der Konsole); erzwungen bleibt nur `frame-ancestors 'none'` (Hülle zusätzlich `base-uri 'none'`) |
 | `off` | keine Skript-/Ressourcenrichtlinie; nur `frame-ancestors 'none'` (Hülle zusätzlich `base-uri 'none'`) bleibt |
 
-Swarm, sofort (neuer Task mit gleichem Image, Daten unberührt): `docker service update --env-add PWA_CSP_MODE=report-only timetrack_backend`. Zurück: `docker service update --env-add PWA_CSP_MODE=enforce timetrack_backend`. Dauerhaft in der `.env` bzw. Stack-Umgebung `PWA_CSP_MODE` setzen (`stack.yaml` und `compose.yaml` reichen die Variable durch; ein `docker stack deploy` ohne den Wert setzt sie auf `enforce` zurück). Das Backend loggt beim Start eine Warnung, solange der Modus nicht `enforce` ist. Browser danach hart neu laden (Safari: Seite neu laden, notfalls Website-Daten der Domain löschen, damit ein alter Service Worker verschwindet). Die API-Antworten behalten ihre Richtlinie (`default-src 'none'`) in jedem Modus.
+Swarm, sofort (neuer Task mit gleichem Image, Daten unberührt): `docker service update --env-add PWA_CSP_MODE=report-only timetrack_backend`. Zurück: `docker service update --env-add PWA_CSP_MODE=enforce timetrack_backend`. Dauerhaft in der `stack.env` bzw. Stack-Umgebung `PWA_CSP_MODE` setzen (`stack.yaml` und `compose.yaml` reichen die Variable durch; ein `docker stack deploy` ohne den Wert setzt sie auf `enforce` zurück). Das Backend loggt beim Start eine Warnung, solange der Modus nicht `enforce` ist. Browser danach hart neu laden (Safari: Seite neu laden, notfalls Website-Daten der Domain löschen, damit ein alter Service Worker verschwindet). Die API-Antworten behalten ihre Richtlinie (`default-src 'none'`) in jedem Modus.
 
 **Betreiber-Proxy:** Setzt der Reverse Proxy (oder ein davorliegender Dienst wie ein CDN) ebenfalls einen `Content-Security-Policy`-Header, gilt im Browser die **Schnittmenge beider Richtlinien**; eine strengere Proxy-Richtlinie ohne die Skript-Hashes der Hülle blockiert die PWA, auch wenn das Backend korrekt sendet, und `PWA_CSP_MODE` ändert daran nichts. Dann den Proxy-Header entfernen oder die Skripte der Hülle dort erlauben. Das gilt ebenso für Proxy-Funktionen, die Inline-Skripte in das HTML einfügen oder es umschreiben (Analytics-/Optimierungs-Injektion): die Hashes gelten für die vom Backend gesendeten Bytes. Prüfen: `curl -sI https://timetrack.example.org/` und die Antwort mit dem Backend-Port (`curl -sI http://<Knoten>:<Port>/`) vergleichen; die `Content-Security-Policy`-Zeilen müssen identisch sein. Browser-Erweiterungen (Werbeblocker, Userscript-Manager) injizieren Inline- oder `blob:`-Skripte, die die Richtlinie blockiert; diese Meldungen in der Konsole sind dann erwartet und harmlos.
 

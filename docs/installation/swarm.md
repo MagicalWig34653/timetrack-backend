@@ -13,35 +13,28 @@ Auf dem Manager-Knoten:
 ```sh
 mkdir -p ~/timetrack-deploy && cd ~/timetrack-deploy
 B=https://github.com/MagicalWig34653/timetrack-backend/raw/main/deploy/swarm
-curl -fsSLO $B/stack.yaml && curl -fsSLO $B/create-secrets.sh && curl -fsSL -o .env $B/.env.example
-chmod 600 .env && chmod +x create-secrets.sh
+for f in stack.yaml lib.sh setup.sh settings.sh update.sh stack.env.example; do curl -fsSLO $B/$f; done
+chmod +x setup.sh settings.sh update.sh
 ```
 
 ## 2. Datenbank vorbereiten
 
 Lege Datenbank und Benutzer an: [Eigene MariaDB vorbereiten](mariadb.md). Das Passwort erzeugt der nächste Schritt.
 
-## 3. Secrets anlegen
+## 3. Einrichten mit `setup.sh`
 
 ```sh
-./create-secrets.sh --dry-run --generate-db-password /root/tt-db-password.txt      # Probelauf, legt nichts an
-mkdir -m 700 /root/tt-keys
-./create-secrets.sh --generate-db-password /root/tt-db-password.txt --save-generated /root/tt-keys
+./setup.sh --dry-run        # Probelauf: fragt alles ab, legt nichts an
+./setup.sh                  # Einrichtung: fragt, legt Secrets an, schreibt stack.env, rollt aus
 ```
 
-Das Skript legt `tt_db_password`, `tt_storage_secret_key` und `tt_vapid_private_key` als Docker-Secrets an, zeigt nie Werte an und überschreibt nie vorhandene Secrets. Trage das Passwort aus `/root/tt-db-password.txt` in das `CREATE USER` der Datenbank ein, übernimm die Dateien aus `/root/tt-keys` in den Passwortmanager und lösche beide danach. Weitere Optionen (`--smtp-password-file`, `--oidc-client-secret-file`, `--apns-private-key-file` für APNs-Push, `--prefix`) und die Folgen eines Verlusts: [Deployment-Anleitung](../DEPLOYMENT.md), Abschnitt 4.
+Das Skript fragt Datenbank, öffentliche Domain, Image, Proxy-Netz und optionale Blöcke (E-Mail, OpenID Connect, APNs) ab. **Alle Secrets gibst du direkt ein** (verdeckt, zweimal), auch das Datenbank-Passwort; es gibt keine Passwortdatei mehr. Zufallsschlüssel (`STORAGE_SECRET_KEY`, VAPID-Schlüssel) erzeugt das Skript selbst; mit `--save-generated VERZEICHNIS` legt es sie zusätzlich als 0600-Dateien für den Passwortmanager ab. Nicht gesetzte optionale Secrets werden als Platzhalter angelegt (Funktion aus). Vorhandene Secrets bleiben unverändert (Wiederholung ist gefahrlos).
 
-Prüfen: `docker secret ls` zeigt `tt_db_password`, `tt_storage_secret_key`, `tt_vapid_private_key`.
+Das Datenbank-Passwort muss mit dem `CREATE USER` aus [Eigene MariaDB vorbereiten](mariadb.md) übereinstimmen. Das Skript schreibt `stack.env` (Modus 600, enthält nur Secret-**Namen**, nie Werte), rollt zuerst mit 0 Replikaten aus, wartet auf den Migrationsjob, startet dann das Backend und prüft `/ready`. Ohne Rückfragen (Automatisierung): `--non-interactive --answers-file DATEI` (Werte `DB_PASSWORD=…`, `PUBLIC_DOMAIN=…`; Datei Modus 600). **Migration eines alten Servers:** eine vorhandene `.env` und die alten `tt_*`-Secrets (auch umbenannte) übernimmt `setup.sh` unverändert; die `.env` bleibt als `.env.legacy` liegen. Details: [Deployment-Anleitung](../DEPLOYMENT.md), Abschnitt 4.
 
-## 4. `.env` ausfüllen
+Prüfen: `./settings.sh show` zeigt Secrets (ohne Werte) und Einstellungen.
 
-Pflicht sind die ersten Zeilen: `TIMETRACK_IMAGE`, `DB_HOST`, `PUBLIC_BASE_URL`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`, `VAPID_SUBJECT`. Setze für Produktion eine feste Version:
-
-```
-TIMETRACK_IMAGE=ghcr.io/magicalwig34653/timetrack-backend:0.1.0
-```
-
-Außerdem wichtig:
+## 4. Wichtig nach dem Einrichten
 
 - **Pflicht:** `PUBLISHED_PORT` (Standard `18080`) ist über das Routing-Mesh auf **jedem Knoten** erreichbar. Öffne ihn per Firewall nur für den Reverse Proxy. Sonst kann jeder `X-Forwarded-For` fälschen (hinter dem Mesh sieht das Backend jede Verbindung mit einer `ingress`-Adresse und glaubt dem Header), und alle Adresszähler (Anmeldung, Wiederherstellung, Links) sind wirkungslos. Prüfschritt: [Betrieb](../BETRIEB.md), Abschnitt 6, Schritt 4.
 - `TRUSTED_PROXY_CIDRS` ist **Pflicht** und das Subnetz des `ingress`-Netzes (nur zusammen mit der Firewall oben; ohne Eintrag teilen sich alle Clients eine Adresssperre):
@@ -50,27 +43,9 @@ Außerdem wichtig:
   docker network inspect ingress --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}'
   ```
 
-- `BACKEND_REPLICAS=0` beim ersten Ausrollen (nächster Schritt).
+- Einstellungen später ändern: `./settings.sh set KEY=WERT` und `./settings.sh apply`. Secrets rotieren: `./settings.sh secret-rotate smtp|oidc|apns|vapid|db|storage` (Docker-Secrets sind unveränderlich; das Skript legt ein neues Secret mit Zeitstempel an, stellt um und entfernt das alte). `storage` verlangt `--accept-data-loss`, weil das Backend keinen alten Schlüssel kennt.
 
-Alle Variablen: [Konfigurationsreferenz](konfiguration.md). `docker stack deploy` liest keine `.env`; die Datei wird von der Shell eingelesen, also keine Leerzeichen um `=` und Werte mit Leerzeichen in Anführungszeichen.
-
-## 5. Ausrollen: Migration, dann Start
-
-Swarm kennt keine Reihenfolge zwischen Diensten. Deshalb startet das Backend zuerst mit 0 Replikaten:
-
-```sh
-set -a; . ./.env; set +a
-docker stack config -c stack.yaml > /dev/null && echo "Konfiguration ok"
-
-BACKEND_REPLICAS=0 docker stack deploy --with-registry-auth -c stack.yaml timetrack
-docker service ps timetrack_migrate          # warten bis Complete
-docker service logs timetrack_migrate        # bei Failed: Ursache beheben, NICHT weitermachen
-
-docker service scale timetrack_backend=1
-docker service ps timetrack_backend          # Running, nach ca. 30 s healthy
-```
-
-Wichtig: `docker stack deploy` setzt die Replikazahl aus der Datei zurück; für spätere Läufe gilt `BACKEND_REPLICAS` aus `.env`. Schlägt die Migration fehl, hilft [Probleme und Lösungen](probleme.md); nach der Korrektur `docker service update --force timetrack_migrate`.
+Alle Variablen: [Konfigurationsreferenz](konfiguration.md). Beim Ausrollen setzt `setup.sh` die Replikazahl selbst richtig (0, Migration, dann `BACKEND_REPLICAS`). Schlägt die Migration fehl, hilft [Probleme und Lösungen](probleme.md); nach der Korrektur `docker service update --force timetrack_migrate`.
 
 Prüfen (auf dem Knoten, auf dem das Backend läuft):
 

@@ -23,7 +23,7 @@ if [ ! -e secrets/tt_db_password ]; then
   fi
 fi
 [ -e secrets/tt_storage_secret_key ] || openssl rand -base64 32 | tr -d '\n' | put tt_storage_secret_key
-# SEC1 DER of a prime256v1 key: 7 bytes header, then the 32-byte private scalar (same pipeline as deploy/swarm/create-secrets.sh)
+# SEC1 DER of a prime256v1 key: 7 bytes header, then the 32-byte private scalar (same pipeline as deploy/swarm/setup.sh)
 gen_vapid_key() {
   openssl ecparam -name prime256v1 -genkey -noout 2>/dev/null | openssl ec -outform DER 2>/dev/null \
     | tail -c +8 | head -c 32 | base64 | tr '+/' '-_' | tr -d '=\n'

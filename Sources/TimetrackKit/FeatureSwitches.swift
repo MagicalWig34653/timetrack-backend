@@ -7,8 +7,8 @@ import Foundation
 ///   `false` = off whatever else is set, empty or `auto` = on exactly when the required variables are set (the behaviour
 ///   before the switches existed).
 enum EnvironmentSanitizer {
-    /// Content of the placeholder secrets that `deploy/swarm/create-secrets.sh` creates for optional features. Docker secrets
-    /// cannot be empty, so a marker stands for "not configured". Must match scripts/docker-entrypoint.sh and create-secrets.sh.
+    /// Content of the placeholder secrets that `deploy/swarm/setup.sh` creates for optional features. Docker secrets
+    /// cannot be empty, so a marker stands for "not configured". Must match scripts/docker-entrypoint.sh and lib.sh.
     static let placeholderMarker = "TIMETRACK_PLACEHOLDER_UNSET"
     /// Variables where an empty value is meaningful: MariaDB accepts an empty password on local setups.
     static let keepEmpty: Set<String> = ["DB_PASSWORD"]

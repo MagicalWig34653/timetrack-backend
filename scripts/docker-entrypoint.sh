@@ -3,9 +3,9 @@
 # pointing at a file (for example /run/secrets/tt_db_password) is read into VAR before the backend starts.
 # The backend itself only reads plain environment variables (docs/BETRIEB.md, "Secrets"). Values are never printed.
 # Setting both VAR and VAR_FILE is an error (no silent precedence).
-# Placeholder secrets: Docker secrets cannot be empty, so deploy/swarm/create-secrets.sh creates the secrets of optional
+# Placeholder secrets: Docker secrets cannot be empty, so deploy/swarm/setup.sh creates the secrets of optional
 # features with the content below. A file that is empty or holds only this marker means "not configured": VAR stays unset.
-# (Keep in sync with EnvironmentSanitizer.placeholderMarker in the backend and PLACEHOLDER in create-secrets.sh.)
+# (Keep in sync with EnvironmentSanitizer.placeholderMarker in the backend and PLACEHOLDER in lib.sh.)
 set -eu
 PLACEHOLDER="TIMETRACK_PLACEHOLDER_UNSET"
 
