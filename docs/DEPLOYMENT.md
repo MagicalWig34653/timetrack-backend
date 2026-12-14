@@ -230,9 +230,10 @@ Ohne Terminal (Automatisierung, Tests): `./setup.sh --non-interactive --yes --an
 | Speicher (S3) | `STORAGE_S3_ALLOWED_HOSTS` | Nur bei Bedarf: erlaubte S3-Hosts; `settings.sh set` |
 | Betriebswerte mit Standard | `DB_POOL_CONNECTIONS_PER_LOOP`, `DB_POOL_TIMEOUT_SECONDS`, `GROUPS_RETENTION_DAYS`, `MCP_AUDIT_RETENTION_DAYS` | Standard im Backend; nur bei Bedarf per `settings.sh set` |
 | Anmeldung (OIDC) | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_NAME`, `OIDC_SCOPES` | Teil des optionalen OIDC-Blocks (Abfrage nur bei „ja“) |
+| Secret-Namen | `SECRET_DB_PASSWORD_NAME`, `SECRET_STORAGE_KEY_NAME`, `SECRET_VAPID_KEY_NAME`, `SECRET_SMTP_PASSWORD_NAME`, `SECRET_OIDC_CLIENT_SECRET_NAME`, `SECRET_APNS_KEY_NAME` | Standard `tt_*`; `setup.sh` übernimmt vorhandene (auch umbenannte) Namen, `settings.sh secret-rotate` trägt den neuen Zeitstempel-Namen ein. Nicht von Hand ändern |
+| Veraltet | `stack.env` (erste Fassung von `setup.sh`) | wird nach `.env` umgezogen, Original als `stack.env.legacy` |
 
 Die Spalte „Behandlung“ ist der heutige Stand. Was später in einer Betriebs-Oberfläche stehen soll (Einstellungen in der Datenbank wie bei Todolino), steht auf der Folgekarte „Betriebs-Einstellungen in der Oberfläche“ im Todolino-Projekt Timetrack; bis dahin gilt die `.env`.
-| Veraltet | `stack.env` (erste Fassung von `setup.sh`) | wird nach `.env` umgezogen, Original als `stack.env.legacy` |
 
 ### Einstellungen ändern und Secrets rotieren (`settings.sh`)
 
