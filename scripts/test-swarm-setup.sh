@@ -46,6 +46,7 @@ wait_ready() { for _ in $(seq 1 60); do [ "$(http http://127.0.0.1:18080/ready)"
 # A real deploy branch, built from the committed HEAD by the real sync script in a throw-away clone (nothing is pushed).
 make_deploy_clone() { # target dir
   [ -z "$(git status --porcelain)" ] || echo "  note: uncommitted changes are NOT part of this test (the clone is built from the committed HEAD)"
+  rm -rf "$ROOT/srcclone"
   git clone -q --no-hardlinks "$REPO" "$ROOT/srcclone" || return 1
   ( cd "$ROOT/srcclone" && git checkout -q -B main HEAD && scripts/sync-deploy-branch.sh >/dev/null ) || return 1
   git clone -q --branch deploy --single-branch "file://$ROOT/srcclone" "$1" || return 1
