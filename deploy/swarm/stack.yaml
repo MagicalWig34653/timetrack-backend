@@ -1,21 +1,23 @@
 # Timetrack production Swarm stack: backend + one-shot migration job. NO database service: the MariaDB is an
 # existing server outside this stack (DB_HOST). Step-by-step guide (German): docs/DEPLOYMENT.md.
 #
-# Render/validate without deploying:
-#   set -a; . deploy/swarm/.env; set +a
+# Normal use needs no manual command: `deploy/swarm/setup.sh` asks for every setting AND every secret (typed hidden or
+# generated), writes deploy/swarm/stack.env (no secret values), creates the Docker secrets, deploys (migration first) and
+# waits. Later changes: `deploy/swarm/settings.sh` (set, secret-rotate, apply); versions: `deploy/swarm/update.sh`.
+# Manual deploy / validation without the scripts:
+#   set -a; . deploy/swarm/stack.env; set +a
 #   docker stack config -c deploy/swarm/stack.yaml
-# Deploy (see docs/DEPLOYMENT.md for the order: secrets -> database -> migrate -> backend):
 #   docker stack deploy --with-registry-auth -c deploy/swarm/stack.yaml timetrack
 #
-# EVERYTHING is controlled through .env (deploy/swarm/.env.example documents every variable). No second file is needed:
-# every variable of the backend is passed through, an empty value counts as "not set", and the BACKEND decides which optional
-# features run (SMTP_ENABLED, OIDC_ENABLED, APNS_ENABLED, WEB_PUSH_ENABLED, APPLE_APP_IDS_ENABLED: true | false | empty =
+# EVERYTHING is controlled through stack.env (deploy/swarm/stack.env.example documents every variable). No second file is
+# needed: every variable of the backend is passed through, an empty value counts as "not set", and the BACKEND decides which
+# optional features run (SMTP_ENABLED, OIDC_ENABLED, APNS_ENABLED, WEB_PUSH_ENABLED, APPLE_APP_IDS_ENABLED: true | false | empty =
 # automatic when the required variables are set; the log lists what is on and why at start-up).
-# `docker stack deploy` does NOT read .env files by itself: source .env as shown above.
-# Passwords and keys are NEVER variables here: they are Docker secrets (deploy/swarm/create-secrets.sh) that the
-# image entrypoint reads through the <NAME>_FILE convention (scripts/docker-entrypoint.sh). Optional secrets are ALWAYS
-# referenced; `create-secrets.sh --add-only` creates a placeholder for every one that does not exist, the backend treats a
-# placeholder as "not set". So switching a feature on later is a .env change plus (for its secret) one create-secrets.sh call.
+# `docker stack deploy` does NOT read env files by itself: source it as shown above.
+# Passwords and keys are NEVER variables here: they are Docker secrets (created by setup.sh, replaced by
+# `settings.sh secret-rotate`) that the image entrypoint reads through the <NAME>_FILE convention (scripts/docker-entrypoint.sh).
+# Optional secrets are ALWAYS referenced; setup.sh creates a placeholder for every one that is not given, the backend treats a
+# placeholder as "not set". So switching a feature on later is `settings.sh set ...` plus `settings.sh secret-rotate <kind>`.
 # override.yaml is only for special cases (networks, labels, resource limits, volumes): override.example.yaml.
 
 # Legend: REQUIRED = the stack refuses to render without it. OPTIONAL = has a safe default or can stay empty.
@@ -175,7 +177,7 @@ services:
     deploy:
       replicas: ${BACKEND_REPLICAS:-1}
       placement:
-        # Everything is optional and controlled through .env (Compose cannot split lists, so extra constraints use slots).
+        # Everything is optional and controlled through stack.env (Compose cannot split lists, so extra constraints use slots).
         # Unset slots fall back to always-true expressions, so the default behaviour is unchanged.
         constraints:
           - ${BACKEND_PLACEMENT:-node.platform.os == linux}
@@ -249,9 +251,9 @@ services:
 # volumes:
 #   timetrack-files:
 
-# All six secrets must exist in the Swarm (deploy/swarm/create-secrets.sh; for an existing stack: --add-only creates the missing
-# optional ones as placeholders). The names can be changed through .env (SECRET_*_NAME), e.g. to replace a placeholder by a real
-# secret later: Docker secrets are immutable, so create the new one under a new name and point the variable at it.
+# All six secrets must exist in the Swarm (setup.sh creates them; it also adopts the old tt_* names of an existing stack). The names
+# are set through stack.env (SECRET_*_NAME): Docker secrets are immutable, so `settings.sh secret-rotate` creates a new one under a
+# time-stamped name, points the variable at it, rolls the stack and removes the old secret.
 secrets:
   tt_db_password:
     external: true
