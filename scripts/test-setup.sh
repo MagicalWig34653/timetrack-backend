@@ -26,6 +26,7 @@ case "$1 $2" in
     if [ "$4" = "-" ]; then cat > "$ST/secrets/$3"; else cat "$4" > "$ST/secrets/$3"; fi
     echo "id-$3"; exit 0 ;;
   "secret rm")
+    if [ -f "$ST/rm_busy" ] && [ "$(cat "$ST/rm_busy")" -gt 0 ]; then echo $(( $(cat "$ST/rm_busy") - 1 )) > "$ST/rm_busy"; echo "Error: secret $3 is in use by service" >&2; exit 1; fi
     { [ -f "$ST/inuse/$3" ] || [ -f "$ST/inuse_manual/$3" ] || { [ -f "$ST/inuse_all" ] && case "$3" in tt_smtp_password_*) true ;; *) false ;; esac; }; } && { echo "Error: secret $3 is in use by service" >&2; exit 1; }
     rm -f "$ST/secrets/$3"; echo "$3"; exit 0 ;;
   "secret ls") ls "$ST/secrets"; exit 0 ;;
@@ -41,28 +42,40 @@ case "$1 $2" in
     echo "image=${TIMETRACK_IMAGE:-} replicas=${BACKEND_REPLICAS:-} db=${SECRET_DB_PASSWORD_NAME:-tt_db_password} smtp=${SECRET_SMTP_PASSWORD_NAME:-tt_smtp_password} tls=${DB_TLS:-} stack=${*: -1}" >> "$ST/deploys.log"
     echo "${TIMETRACK_IMAGE:-}" > "$ST/image"; echo "${BACKEND_REPLICAS:-1}" > "$ST/replicas"
     echo "${SECRET_SMTP_PASSWORD_NAME:-tt_smtp_password}" > "$ST/last_smtp"
+    # Swarm's own update status: a rolled-back update (flag swarm_rollback, for a "bad" smtp secret) leaves the old tasks running.
+    n=$(( $(cat "$ST/updcount" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$ST/updcount"
+    if [ -f "$ST/swarm_rollback" ] && [ -f "$ST/bad_smtp_prefix" ] && case "${SECRET_SMTP_PASSWORD_NAME:-tt_smtp_password}" in "$(cat "$ST/bad_smtp_prefix")"*) true ;; *) false ;; esac; then
+      echo "rollback_completed|T$n" > "$ST/updstat"; echo rolled > "$ST/rolled_back"
+    else echo "completed|T$n" > "$ST/updstat"; rm -f "$ST/rolled_back"; fi
     # Swarm refuses to remove a secret that the deployed services reference: inuse/ mirrors the last deploy.
     rm -f "$ST/inuse/"*; for n in $used; do : > "$ST/inuse/$n"; done
     mkdir -p "$ST/tasks"; for sv in migrate backend; do echo $(( $(cat "$ST/tasks/$sv" 2>/dev/null || echo 0) + 1 )) > "$ST/tasks/$sv"; done
     exit 0 ;;
   "service inspect")
     [ -f "$ST/image" ] || { echo "Error: no such service" >&2; exit 1; }
-    case "$args" in *ContainerSpec.Image*) cat "$ST/image" ;; *Replicated.Replicas*) cat "$ST/replicas" ;; *) echo abc ;; esac
+    case "$args" in *UpdateStatus*) cat "$ST/updstat" 2>/dev/null ;; *ContainerSpec.Image*) cat "$ST/image" ;; *Replicated.Replicas*) cat "$ST/replicas" ;; *) echo abc ;; esac
     exit 0 ;;
   "service ps")
     sv="${3##*_}"
     case "$args" in
       *" -q"*) echo "task-$sv-$(cat "$ST/tasks/$sv" 2>/dev/null || echo 1)"; exit 0 ;;
     esac
+    pre_b=""; pre_m=""; case "$args" in *DesiredState*) pre_b="Running|"; pre_m="Complete|" ;; esac
     case "$3" in
-      *_migrate) if [ -f "$ST/migrate_fail" ]; then echo "Failed 2 seconds ago"; else echo "Complete 1 second ago"; fi ;;
-      *) # a backend only runs with replicas >= 1 and when the deployed smtp secret is not the "bad" one of the test
-         if [ "$(cat "$ST/replicas" 2>/dev/null || echo 0)" -ge 1 ] && ! { [ -f "$ST/bad_smtp_prefix" ] && case "$(cat "$ST/last_smtp")" in "$(cat "$ST/bad_smtp_prefix")"*) true ;; *) false ;; esac; } && [ ! -f "$ST/backend_down" ]; then
-           echo "Running 1 second ago"
-         elif [ "$(cat "$ST/replicas" 2>/dev/null || echo 0)" -ge 1 ]; then echo "Failed 1 second ago"; fi ;;
+      *_migrate) if [ -f "$ST/migrate_fail" ]; then echo "${pre_m}Failed 2 seconds ago"; else echo "${pre_m}Complete 1 second ago"; fi ;;
+      *) # like docker: a finished older task is listed BEFORE the running one (flag stale_task)
+         if [ -f "$ST/stale_task" ]; then if [ -n "$pre_b" ]; then echo "Shutdown|Complete 5 minutes ago"; else echo "Complete 5 minutes ago"; fi; fi
+         # a backend only runs with replicas >= 1 and when the deployed smtp secret is not the "bad" one of the test
+         if [ "$(cat "$ST/replicas" 2>/dev/null || echo 0)" -ge 1 ] && ! { [ -f "$ST/bad_smtp_prefix" ] && [ ! -f "$ST/swarm_rollback" ] && case "$(cat "$ST/last_smtp")" in "$(cat "$ST/bad_smtp_prefix")"*) true ;; *) false ;; esac; } && [ ! -f "$ST/backend_down" ]; then
+           echo "${pre_b}Running 1 second ago"
+         elif [ "$(cat "$ST/replicas" 2>/dev/null || echo 0)" -ge 1 ]; then echo "${pre_b}Failed 1 second ago"; fi ;;
     esac
     exit 0 ;;
-  "service logs") [ -f "$ST/migrate_log" ] && cat "$ST/migrate_log"; exit 0 ;;
+  "service logs") # honours --tail N like docker
+    [ -f "$ST/migrate_log" ] || exit 0
+    tailn=""; case "$args" in *"--tail "*) tailn="${args##*--tail }"; tailn="${tailn%% *}" ;; esac
+    if [ -n "$tailn" ]; then tail -n "$tailn" "$ST/migrate_log"; else cat "$ST/migrate_log"; fi
+    exit 0 ;;
   "service update") sv="${*: -1}"; sv="${sv##*_}"; mkdir -p "$ST/tasks"; echo $(( $(cat "$ST/tasks/$sv" 2>/dev/null || echo 0) + 1 )) > "$ST/tasks/$sv"; exit 0 ;;
   "service ls") echo "x 1/1"; exit 0 ;;
 esac
@@ -75,7 +88,7 @@ cat > "$ROOT/bin/curl" <<'STUB'
 exit 0
 STUB
 chmod +x "$ROOT/bin/curl"
-export PATH="$ROOT/bin:$PATH" SETUP_HEALTH_WAIT=0 SETUP_BACKEND_WAIT=2 SETUP_MIGRATE_WAIT=2
+export PATH="$ROOT/bin:$PATH" SETUP_HEALTH_WAIT=0 SETUP_BACKEND_WAIT=2 SETUP_MIGRATE_WAIT=2 SETUP_SECRET_RM_WAIT=0
 
 ok() { N=$((N + 1)); if [ "$2" = 0 ]; then echo "ok $N - $1"; else echo "NOT OK $N - $1"; FAILS=$((FAILS + 1)); fi; }
 has() { grep -qF -- "$2" "$1" 2>/dev/null; }
@@ -268,9 +281,10 @@ run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
 [ "$(cat "$ST/replicas")" = 1 ]; ok "the running replica count is 1, not the 0 of the failed run" $?
 # a wrong database password: the repeat with the right one replaces the secret
 new_case c10b; base_answers; sed -i.bak 's/^DB_PASSWORD=.*/DB_PASSWORD=Falsches-Passwort-1/' "$A"
-: > "$ST/migrate_fail"; printf "ERROR Access denied for user 'timetrack'@'10.0.0.5' (using password: YES)\n" > "$ST/migrate_log"
+: > "$ST/migrate_fail"; # the cause line is far above the last lines of a real log (the migration keeps retrying and logging)
+{ printf "ERROR Access denied for user 'timetrack'@'10.0.0.5' (using password: YES)\n"; i=0; while [ $i -lt 300 ]; do echo "retry $i: waiting for the database"; i=$((i + 1)); done; } > "$ST/migrate_log"
 run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
-[ "$rc" != 0 ] && has "$ROOT/out" "Passwort"; ok "wrong password: the run fails and names the password ($rc)" $?
+[ "$rc" != 0 ] && has "$ROOT/out" "Die Datenbank lehnt Benutzer oder Passwort ab"; ok "wrong password: the run fails and shows the cause message although the log is long ($rc)" $?
 rm -f "$ST/migrate_fail" "$ST/migrate_log"; sed -i.bak 's/^DB_PASSWORD=.*/DB_PASSWORD=Richtiges-Passwort-2/' "$A"
 run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
 newdb="$(sed -n 's/^SECRET_DB_PASSWORD_NAME=//p' "$W/.env")"
@@ -344,7 +358,29 @@ new_case c13b; base_answers; echo "SMTP_HOST=smtp.example.test" >> "$A"; echo "S
 run_setup --answers-file "$A" --env-file "$W/.env" >/dev/null
 printf 'tt_smtp_password_' > "$ST/bad_smtp_prefix"; : > "$ST/inuse_all"
 (cd "$W" && ./settings.sh --env-file "$W/.env" secret-rotate smtp --value-file <(printf 'Neu-Pw2')) >"$ROOT/out" 2>&1; rc=$?
-[ "$rc" != 0 ] && [ "$(find "$ST/secrets" -name 'tt_smtp_password_*' | wc -l | tr -d ' ')" -ge 1 ] && has "$ROOT/out" "NOCH VORHANDEN" && ! has "$ROOT/out" "ist entfernt"; ok "a left-over secret is reported as left over, never as removed" $?
+[ "$rc" != 0 ] && [ "$(find "$ST/secrets" -name 'tt_smtp_password_*' | wc -l | tr -d ' ')" -ge 1 ] && has "$ROOT/out" "NOCH VORHANDEN" && has "$ROOT/out" "Docker meldet: Error: secret" && ! has "$ROOT/out" "ist entfernt" && ! has "$ROOT/out" "ein Dienst nutzt es noch"; ok "a left-over secret is reported as left over with Docker's message, never as removed" $?
+# Swarm releases the secret a moment after the rollback: the removal is retried
+new_case c13c; base_answers; echo "SMTP_HOST=smtp.example.test" >> "$A"; echo "SMTP_FROM=n@example.test" >> "$A"; echo "SMTP_PASSWORD=Alt-Pw" >> "$A"
+run_setup --answers-file "$A" --env-file "$W/.env" >/dev/null
+printf 'tt_smtp_password_' > "$ST/bad_smtp_prefix"; echo 1 > "$ST/rm_busy"
+(cd "$W" && SETUP_SECRET_RM_WAIT=20 ./settings.sh --env-file "$W/.env" secret-rotate smtp --value-file <(printf 'Neu-Pw3')) >"$ROOT/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && [ "$(find "$ST/secrets" -name 'tt_smtp_password_*' | wc -l | tr -d ' ')" = 0 ] && has "$ROOT/out" "ist entfernt"; ok "the removal of the new secret is retried until Swarm lets go of it" $?
+# Swarm rolls the failing update back itself and the old task is Running again: that is not a success
+new_case c13d; base_answers; echo "SMTP_HOST=smtp.example.test" >> "$A"; echo "SMTP_FROM=n@example.test" >> "$A"; echo "SMTP_PASSWORD=Alt-Pw" >> "$A"
+run_setup --answers-file "$A" --env-file "$W/.env" >/dev/null
+printf 'tt_smtp_password_' > "$ST/bad_smtp_prefix"; : > "$ST/swarm_rollback"
+(cd "$W" && ./settings.sh --env-file "$W/.env" secret-rotate smtp --value-file <(printf 'Neu-Pw4')) >"$ROOT/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && has "$ROOT/out" "zurückgerollt" && has "$W/.env" "SECRET_SMTP_PASSWORD_NAME=tt_smtp_password" && ! has "$ROOT/out" "Fertig"; ok "a Swarm-side rollback is detected: rotation fails, env reverted ($rc)" $?
+
+# ---- 13e. N1: a finished older task listed before the running one must not make a running stack look stopped --------------------
+new_case c16; base_answers; run_setup --answers-file "$A" --env-file "$W/.env" >/dev/null
+: > "$ST/stale_task"; echo "DB_HOST=db.example.test" > "$A"
+run_setup --answers-file "$A" --env-file "$W/.env" --dry-run; rc=$?
+[ "$rc" = 0 ] && [ "$(grep -c 'vorhanden, unverändert' "$ROOT/out")" = 6 ] && hasnt "$ROOT/out" "läuft nicht" && hasnt "$ROOT/out" "neu eingeben" && hasnt "$ROOT/out" "wird als neues Secret"; ok "stale finished task first: dry run on the running stack asks for no password ($rc)" $?
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+[ "$rc" = 0 ] && hasnt "$ROOT/out" "läuft nicht" && [ "$(ls "$ST/secrets" | wc -l | tr -d ' ')" = 6 ]; ok "stale finished task first: setup.sh on the running stack keeps all six secrets ($rc)" $?
+# ---- 13f. N3: secrets in the long form like the Todolino template ---------------------------------------------------------------
+[ "$(grep -c '^ *- source: tt_' "$SRC/stack.yaml")" -ge 6 ] && ! grep -q '^ *- tt_[a-z_]*$' "$SRC/stack.yaml"; ok "stack.yaml lists the secrets in the long form (source:)" $?
 
 # ---- 14. layouts: deploy-branch clone, flat directory, development checkout ---------------------------------------------------
 new_case c14; mkdir -p "$ROOT/c14/clone/deploy/swarm"; cp "$SRC"/*.sh "$SRC/stack.yaml" "$ROOT/c14/clone/deploy/swarm/"
@@ -359,7 +395,7 @@ base_answers
 [ "$rc" = 0 ] && [ -f "$ROOT/c14b/dev/deploy/swarm/stack.env" ] && [ ! -e "$ROOT/c14b/dev/.env" ]; ok "development checkout: the root .env (Compose) is not touched, stack.env is used ($rc)" $?
 
 # ---- 15. B7: the env inventory in docs/DEPLOYMENT.md names every variable the stack reads --------------------------------------
-vars="$(grep -o '\${[A-Z][A-Z0-9_]*' "$SRC/stack.yaml" | sed 's/^\${//' | sort -u | grep -v '^SECRET_.*_NAME$')"
+vars="$(grep -o '\${[A-Z][A-Z0-9_]*' "$SRC/stack.yaml" | sed 's/^\${//' | sort -u )"
 missing=""; for v in $vars; do grep -q "\`$v\`" "$SRC/../../docs/DEPLOYMENT.md" || missing="$missing $v"; done
 [ -z "$missing" ]; ok "every stack variable is classified in the inventory (missing:${missing:- none})" $?
 

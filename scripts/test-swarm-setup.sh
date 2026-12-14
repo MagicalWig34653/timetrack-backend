@@ -109,7 +109,7 @@ wrong="$typed$(printf '\nDatenbank-Passwort \\(Eingabe\t%s\nDatenbank-Passwort \
 pty "$wrong" "$W" ./setup.sh >"$ROOT/setup1a.out" 2>&1; rc=$?
 [ "$rc" != 0 ]; ok "wrong database password: setup.sh fails with a non-zero exit code ($rc)" $?
 grep -q 'Fertig' "$ROOT/setup1a.out" && r=1 || r=0; ok "wrong database password: no success message" $r
-grep -qi 'passwort' "$ROOT/setup1a.out"; ok "wrong database password: the output names the password as the cause" $?
+grep -q 'Die Datenbank lehnt Benutzer oder Passwort ab' "$ROOT/setup1a.out"; ok "wrong database password: the output shows the cause message (database refuses user or password)" $?
 [ "$(docker service inspect timetrack_backend --format '{{.Spec.Mode.Replicated.Replicas}}' 2>/dev/null)" = 0 ]; ok "wrong database password: the backend was not started (0 replicas)" $?
 grep -q "$WRONGPW" "$ROOT/setup1a.out" && r=1 || r=0; ok "wrong database password: not printed" $r
 grep -q '^DB_TLS=off' "$ENVF"; ok "the default answer for the database TLS is 'off' (written to .env)" $?
@@ -145,6 +145,27 @@ ok "rotate db ($rc)" "$rc"; [ "$rc" = 0 ] || tail -15 "$ROOT/rot2.out"
 wait_ready; ok "backend is ready with the rotated database password" $?
 (cd "$W" && ./settings.sh secret-rotate vapid --yes) >"$ROOT/rot3.out" 2>&1; rc=$?; ok "rotate vapid ($rc)" "$rc"
 wait_ready; ok "backend is ready with the new VAPID key" $?
+# N1/N4: a rotation with a WRONG database password. The backend cannot log in, Swarm rolls the update back. Afterwards the stack must
+# count as running for setup.sh (dry run and real run ask nothing), the new secret must be gone and the wait must stay short.
+BEFORE_DB="$(sed -n 's/^SECRET_DB_PASSWORD_NAME=//p' "$ENVF")"
+printf 'Falsch-Rotiert-%s' "$$" > "$ROOT/dbbad.pw"
+t0=$SECONDS
+(cd "$W" && ./settings.sh secret-rotate db --value-file "$ROOT/dbbad.pw" --yes) >"$ROOT/rot5.out" 2>&1; rc=$?; dur=$((SECONDS - t0))
+echo "  info: rotation with a wrong database password took ${dur} s (exit code $rc)"; tail -12 "$ROOT/rot5.out" | sed 's/^/  | /'
+[ "$rc" != 0 ]; ok "wrong database password in a rotation: the run fails ($rc)" $?
+[ "$dur" -lt 420 ]; ok "wrong database password in a rotation: finished within 7 minutes (${dur} s, was about 8 minutes)" $?
+grep -q 'ist entfernt' "$ROOT/rot5.out" && ! grep -q 'ein Dienst nutzt es noch' "$ROOT/rot5.out"; ok "wrong database password in a rotation: the message says the new secret is removed" $?
+[ "$(sed -n 's/^SECRET_DB_PASSWORD_NAME=//p' "$ENVF")" = "$BEFORE_DB" ]; ok "wrong database password in a rotation: .env names the old secret again" $?
+[ "$(docker secret ls -q | wc -l | tr -d ' ')" = 6 ]; ok "wrong database password in a rotation: exactly six secrets remain (the new one is gone)" $?
+wait_ready; ok "wrong database password in a rotation: the old backend is still ready" $?
+pty "" "$W" ./setup.sh --dry-run >"$ROOT/after_bad_dry.out" 2>&1; rc=$?
+[ "$rc" = 0 ] && ! grep -q 'läuft nicht' "$ROOT/after_bad_dry.out" && ! grep -q 'Datenbank-Passwort (Eingabe' "$ROOT/after_bad_dry.out" && [ "$(grep -c 'vorhanden, unverändert' "$ROOT/after_bad_dry.out")" = 6 ]; ok "after the failed rotation: setup.sh --dry-run on the running stack asks for no password ($rc)" $?
+[ "$rc" = 0 ] || tail -20 "$ROOT/after_bad_dry.out"
+pty "" "$W" ./setup.sh >"$ROOT/after_bad_run.out" 2>&1; rc=$?
+[ "$rc" = 0 ] && ! grep -q 'läuft nicht' "$ROOT/after_bad_run.out" && ! grep -q 'Datenbank-Passwort (Eingabe' "$ROOT/after_bad_run.out"; ok "after the failed rotation: setup.sh on the running stack asks for no password ($rc)" $?
+[ "$rc" = 0 ] || tail -20 "$ROOT/after_bad_run.out"
+[ "$(docker secret ls -q | wc -l | tr -d ' ')" = 6 ]; ok "after the failed rotation: still exactly six secrets" $?
+wait_ready; ok "after the failed rotation: the backend is ready" $?
 # a rotation whose rollout fails: the old state is deployed again and the message tells the truth about the new secret
 printf 'x' > "$ROOT/bad.key"
 (cd "$W" && ./settings.sh secret-rotate apns --value-file "$ROOT/bad.key") >"$ROOT/rot4.out" 2>&1; rc=$?

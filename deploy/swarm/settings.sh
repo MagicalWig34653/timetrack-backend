@@ -181,15 +181,18 @@ cmd_rotate() {
   if ! ( apply_stack ); then
     env_set "$ENV_FILE" "$var" "$old"
     warn "Ausrollen fehlgeschlagen: die Env-Datei zeigt wieder auf '$old'. Der Stack wird auf den alten Stand zurückgesetzt ..."
-    # The new secret is still in use by the services until the stack points back to the old one: only then it can be removed.
-    if ( apply_stack ) >/dev/null 2>&1 && docker secret rm "$new" >/dev/null 2>&1; then
-      die "Rotation von '$kind' fehlgeschlagen. Zurückgesetzt: Stack läuft mit '$old', das neue Secret '$new' ist entfernt. Ursache prüfen (docker service logs ${STACK}_backend) und wiederholen."
+    # Swarm releases a secret only after the tasks that used it are gone: remove the new one once the stack runs on the old one again.
+    if ( apply_stack ); then
+      if secret_rm_wait "$new" "${SETUP_SECRET_RM_WAIT:-90}"; then
+        die "Rotation von '$kind' fehlgeschlagen. Zurückgesetzt: Stack läuft mit '$old', das neue Secret '$new' ist entfernt. Ursache prüfen (docker service logs ${STACK}_backend) und wiederholen."
+      fi
+      die "Rotation von '$kind' fehlgeschlagen. Zurückgesetzt: Stack läuft mit '$old'. Das neue Secret '$new' ist NOCH VORHANDEN (Docker meldet: ${SECRET_RM_ERR:-keine Meldung}); Swarm gibt es meist erst nach kurzer Zeit frei: docker secret rm $new. Ursache prüfen (docker service logs ${STACK}_backend)."
     fi
-    die "Rotation von '$kind' fehlgeschlagen. Die Env-Datei zeigt wieder auf '$old'; das neue Secret '$new' ist NOCH VORHANDEN (ein Dienst nutzt es noch). Stack prüfen (docker service ps ${STACK}_backend), mit settings.sh apply zurückrollen, dann docker secret rm $new."
+    die "Rotation von '$kind' fehlgeschlagen und das Zurücksetzen auf '$old' ebenfalls. Die Env-Datei zeigt auf '$old'; das neue Secret '$new' ist NOCH VORHANDEN. Stack prüfen (docker service ps ${STACK}_backend), mit settings.sh apply erneut ausrollen, dann docker secret rm $new."
   fi
   if [ "$keep" = 1 ] || [ "$old" = "$new" ]; then say "Altes Secret '$old' bleibt (--keep-old)."
-  elif docker secret rm "$old" >/dev/null 2>&1; then say "Altes Secret '$old' entfernt."
-  else warn "Altes Secret '$old' wurde nicht entfernt (noch in Gebrauch oder schon weg). Später: docker secret rm $old"; fi
+  elif secret_rm_wait "$old" "${SETUP_SECRET_RM_WAIT:-90}"; then say "Altes Secret '$old' entfernt."
+  else warn "Altes Secret '$old' wurde nicht entfernt (Docker meldet: ${SECRET_RM_ERR:-keine Meldung}). Später: docker secret rm $old"; fi
   say "Rotation von '$kind' fertig."
 }
 

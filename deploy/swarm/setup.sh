@@ -400,8 +400,8 @@ STACK="$TIMETRACK_STACK"
 step "Ausrollen: Migration, dann Backend"
 rollout_stack "$ENV_FILE" "$STACK_FILE" "$STACK"
 if [ "$ACTION_db" = replace ] && [ -n "$OLD_DB_NAME" ]; then
-  if docker secret rm "$OLD_DB_NAME" >/dev/null 2>&1; then say "Altes Datenbank-Secret '$OLD_DB_NAME' entfernt."
-  else warn "Altes Datenbank-Secret '$OLD_DB_NAME' wurde nicht entfernt (noch in Gebrauch?). Später: docker secret rm $OLD_DB_NAME"; fi
+  if secret_rm_wait "$OLD_DB_NAME" "${SETUP_SECRET_RM_WAIT:-90}"; then say "Altes Datenbank-Secret '$OLD_DB_NAME' entfernt."
+  else warn "Altes Datenbank-Secret '$OLD_DB_NAME' wurde nicht entfernt (Docker meldet: ${SECRET_RM_ERR:-keine Meldung}). Später: docker secret rm $OLD_DB_NAME"; fi
 fi
 port="$(env_get "$ENV_FILE" PUBLISHED_PORT)"; port="${port:-18080}"
 if ready_check "$port"; then say "GET http://127.0.0.1:${port}/ready -> 200"
