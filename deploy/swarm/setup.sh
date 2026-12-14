@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Setup wizard for the Timetrack Docker Swarm stack: asks for (or reads) every setting INCLUDING all secrets, validates them,
-# writes the env file (deploy/swarm/stack.env, mode 600, no secret values), creates the Docker secrets (typed or generated),
-# deploys (migration job first, then the backend) and waits for it. Idempotent: existing secrets and values are kept.
+# writes the env file (`.env` in the root of the deploy-branch clone, mode 600, no secret values), creates the Docker secrets
+# (typed or generated), deploys (migration job first, then the backend) and waits for it. Idempotent: existing secrets and
+# values are kept. A failed run can simply be repeated: when the stack does not run, everything is asked again (Enter keeps
+# the previous value) and a wrong database password can be typed anew.
 #
 # Usage: deploy/swarm/setup.sh [options]
-#   --env-file FILE      env file to write and, when it exists, to read as defaults (default: deploy/swarm/stack.env)
+#   --env-file FILE      env file to write and, when it exists, to read as defaults (default: .env in the root of the clone;
+#                        in a flat directory .env next to the scripts)
 #   --answers-file FILE  KEY=VALUE answers (same names as in the env file, plus the secret values DB_PASSWORD, SMTP_PASSWORD,
-#                        OIDC_CLIENT_SECRET, APNS_KEY_SOURCE (path of the .p8 file) and optionally STORAGE_SECRET_KEY and
+#                        OIDC_CLIENT_SECRET, APNS_PRIVATE_KEY (the .p8 content, line breaks as \n) or APNS_KEY_SOURCE (path of
+#                        the .p8 file) and optionally STORAGE_SECRET_KEY and
 #                        VAPID_PRIVATE_KEY (else random); each secret value also as <KEY>_FILE = path). The file is parsed,
 #                        never executed. PUBLIC_DOMAIN sets PUBLIC_BASE_URL, WEBAUTHN_RP_ID and WEBAUTHN_ORIGIN.
 #   --non-interactive    never prompt; take answers (file, SETUP_<KEY> environment, existing env file, defaults)
@@ -15,10 +19,11 @@
 #   --swarm-init         non-interactive: run `docker swarm init` when no swarm is active
 #   --save-generated DIR write the generated storage and VAPID key to DIR (mode 0600) so they can go into a password manager
 #   --no-deploy          write env file and create secrets only
-#   --dry-run            no docker calls, no files, no secrets: shows the plan
+#   --dry-run            writes nothing and creates nothing (docker is only asked read-only, to show what exists): shows the plan
 #   --yes                do not ask for the final confirmation
-# Migration: an existing legacy `.env` next to the env file and secrets with the old names (tt_*, also renamed ones through
-# SECRET_*_NAME) are adopted: values are carried over, existing secrets are never touched, the old file becomes `.env.legacy`.
+# Migration: an existing `.env` (old installation) is read in place and completed; the first version of these scripts wrote
+# `stack.env`, it is moved to `.env` (old file: stack.env.legacy). Secrets with the old names (tt_*, also renamed ones through
+# SECRET_*_NAME) are adopted: existing secrets are never touched. A copy of an old `.env` is kept as `.env.bak.<time>`.
 # Secret values are never written to the env file, never printed and never passed as docker arguments.
 # TLS and the reverse proxy are external (docs/DEPLOYMENT.md).
 # shellcheck disable=SC2034 # NAME_*, ACTION_*, V_* and the answer variables are read through indirect expansion (${!var})
@@ -26,7 +31,7 @@ set -euo pipefail
 umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ENV_FILE="$SCRIPT_DIR/stack.env"
+ENV_FILE=""
 STACK_FILE="$SCRIPT_DIR/stack.yaml"
 ANSWERS_FILE=""; NONINTERACTIVE=0; RECONFIGURE=0; STACK_ARG=""; SWARM_INIT=0; SAVE_DIR=""; NO_DEPLOY=0; DRY=0; YES=0
 
@@ -49,6 +54,8 @@ done
 
 # shellcheck source=lib.sh
 . "$SCRIPT_DIR/lib.sh"
+trap tt_cleanup EXIT
+[ -n "$ENV_FILE" ] || ENV_FILE="$(env_file_for "$SCRIPT_DIR")"
 STEP=0
 step() { STEP=$((STEP + 1)); printf '\n[%s] == Schritt %d: %s\n' "$(elapsed)" "$STEP" "$*"; }
 interactive() { [ "$NONINTERACTIVE" = 0 ] && [ -t 0 ]; }
@@ -71,7 +78,7 @@ parse_kv() { # file prefix
   done < "$file"
 }
 LEGACY_FILE=""
-if [ ! -f "$ENV_FILE" ] && [ -f "$(dirname "$ENV_FILE")/.env" ]; then LEGACY_FILE="$(dirname "$ENV_FILE")/.env"; fi
+if [ ! -f "$ENV_FILE" ]; then LEGACY_FILE="$(legacy_env_for "$SCRIPT_DIR" "$ENV_FILE")"; fi
 HAVE_ENV=0
 if [ -f "$ENV_FILE" ]; then HAVE_ENV=1; parse_kv "$ENV_FILE" E_
 elif [ -n "$LEGACY_FILE" ]; then HAVE_ENV=1; parse_kv "$LEGACY_FILE" E_; fi
@@ -79,8 +86,7 @@ if [ -n "$ANSWERS_FILE" ]; then
   [ -f "$ANSWERS_FILE" ] || die "Antwortdatei nicht gefunden: $ANSWERS_FILE"
   parse_kv "$ANSWERS_FILE" A_
 fi
-REUSE=0
-if [ "$HAVE_ENV" = 1 ] && [ "$RECONFIGURE" = 0 ]; then REUSE=1; fi
+REUSE=0   # 1 = values that are already known are taken over without asking (decided after the preflight, see below)
 
 # Value precedence: answers file > SETUP_<KEY> environment > existing env file > default.
 SRC=default; LV=""
@@ -145,9 +151,14 @@ prompt_secret() {
 # ---------------------------------------------------------------- Step 1: preflight
 step "Voraussetzungen prüfen"
 need openssl
+DOCKER_READ=0   # 1 = docker can be asked (also in a dry run, read-only)
 if [ "$DRY" = 1 ]; then
-  say "Trockenlauf: keine Docker-Aufrufe, keine Dateien, keine Secrets."
+  say "Trockenlauf: es wird nichts geschrieben und nichts angelegt."
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && [ "$(docker info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null)" = active ]; then
+    DOCKER_READ=1; say "Docker erreichbar: vorhandene Secrets und der laufende Stack werden nur gelesen."
+  else warn "Docker/Swarm nicht erreichbar: ob Secrets schon existieren, ist unbekannt (der Plan nimmt an: nein)."; fi
 else
+  DOCKER_READ=1
   need docker
   docker info >/dev/null 2>&1 || die "Docker-Daemon nicht erreichbar (docker info schlägt fehl)"
   case "$(docker info --format '{{.Swarm.LocalNodeState}}')" in
@@ -162,7 +173,19 @@ else
   esac
 fi
 if [ -n "$LEGACY_FILE" ]; then
-  warn "Alte Konfiguration $LEGACY_FILE gefunden: die Werte werden nach $ENV_FILE übernommen, die alte Datei wird zu .env.legacy."
+  warn "Ältere Konfiguration $LEGACY_FILE gefunden: die Werte werden nach $ENV_FILE übernommen, die alte Datei wird zu $(basename "$LEGACY_FILE").legacy."
+fi
+# Does the stack run? A stack that does not run (first run failed) asks everything again instead of repeating the old answers.
+PRE_STACK="${STACK_ARG:-$(get TIMETRACK_STACK timetrack)}"
+valid_stack "$PRE_STACK" || die "ungültiger Stack-Name: $PRE_STACK"
+STACK_EXISTS=0; STACK_RUNS=0
+if [ "$DOCKER_READ" = 1 ]; then
+  service_exists "${PRE_STACK}_backend" && STACK_EXISTS=1
+  stack_ok "$PRE_STACK" && STACK_RUNS=1
+fi
+if [ "$HAVE_ENV" = 1 ] && [ "$RECONFIGURE" = 0 ]; then
+  if [ "$DOCKER_READ" = 0 ] || [ "$STACK_RUNS" = 1 ]; then REUSE=1
+  else say "Der Stack '$PRE_STACK' läuft nicht (oder noch nicht): alle Werte werden erneut abgefragt, Enter übernimmt den bisherigen Wert."; fi
 fi
 
 # ---------------------------------------------------------------- Step 2: stack, image, database
@@ -171,12 +194,16 @@ ask TIMETRACK_STACK "Stack-Name" "${STACK_ARG:-timetrack}" valid_stack "Der Stac
 [ -z "$STACK_ARG" ] || TIMETRACK_STACK="$STACK_ARG"
 ask TIMETRACK_IMAGE "Image" "ghcr.io/magicalwig34653/timetrack-backend:latest" valid_image \
   "Für Produktion ein festes Tag wählen (z. B. :sha-<commit>); :latest folgt dem neuesten Entwicklungsstand."
-ask DB_HOST "Datenbank-Host" "" valid_nonempty "Die MariaDB liegt außerhalb dieses Stacks. Mit DB_TLS=required muss der Name zum Serverzertifikat passen."
+ask DB_HOST "Datenbank-Host" "" valid_nonempty "Die MariaDB liegt außerhalb dieses Stacks und muss von allen Swarm-Knoten erreichbar sein."
 valid_host "$DB_HOST" || die "ungültiger Datenbank-Host"
 ask DB_PORT "Datenbank-Port" "3306" valid_port
 ask DB_NAME "Datenbank-Name" "timetrack" valid_ident
 ask DB_USER "Datenbank-Benutzer" "timetrack" valid_ident
-ask DB_TLS "Datenbank-TLS (required/off)" "required" valid_dbtls
+# Default: no TLS (a database in the internal network). An env file of an older installation without DB_TLS ran with the old stack
+# default "required": that stays, so an update never changes the connection behind your back.
+tls_default=off; { [ "$HAVE_ENV" = 1 ] && ! [ -n "${E_DB_TLS+x}" ]; } && tls_default=required
+ask DB_TLS "Datenbank-TLS (off/required)" "$tls_default" valid_dbtls \
+  "off: Verbindung ohne TLS (Standard, für eine MariaDB im internen Netz). required: nur mit gültigem Zertifikat, dessen Name zu DB_HOST passt; sonst startet die Migration nicht."
 
 # ---------------------------------------------------------------- Step 3: public address, proxy
 step "Öffentliche Adresse, Passkeys und Reverse Proxy"
@@ -238,7 +265,7 @@ step "Geheimnisse"
 declare_value() { printf -v "V_$1" '%s' "$2"; }
 value_of() { local v="V_$1"; printf '%s' "${!v-}"; }
 ACTION_db=""; ACTION_storage=""; ACTION_vapid=""; ACTION_smtp=""; ACTION_oidc=""; ACTION_apns=""
-APNS_P8=""
+APNS_P8=""; OLD_DB_NAME=""
 NAME_db=""; NAME_storage=""; NAME_vapid=""; NAME_smtp=""; NAME_oidc=""; NAME_apns=""
 for kind in $SECRET_KINDS; do
   n="$(get "$(kind_env_var "$kind")" "$(kind_default_name "$kind")")"
@@ -247,7 +274,20 @@ for kind in $SECRET_KINDS; do
 done
 for kind in $SECRET_KINDS; do
   name_var="NAME_$kind"; name="${!name_var}"
-  if [ "$DRY" = 0 ] && secret_exists "$name"; then
+  if [ "$DOCKER_READ" = 1 ] && secret_exists "$name"; then
+    # A database password that is wrong cannot be fixed by keeping it: when the stack exists but does not run, it may be typed anew.
+    if [ "$kind" = db ] && [ "$STACK_EXISTS" = 1 ] && [ "$STACK_RUNS" = 0 ]; then
+      v="$(provided_secret DB_PASSWORD)"
+      if [ -z "$v" ] && interactive; then
+        confirm "Der Stack läuft nicht. Datenbank-Passwort neu eingeben (ersetzt das Secret '$name')?" y && { prompt_secret DB_PASSWORD "Datenbank-Passwort" 1; v="$SECRET_VALUE"; }
+      fi
+      if [ -n "$v" ]; then
+        declare_value db "$v"; ACTION_db=replace; OLD_DB_NAME="$name"
+        printf -v NAME_db '%s' "$(kind_default_name db)_$(date -u +%Y%m%d%H%M%S)"
+        say "Datenbank-Passwort: wird als neues Secret '$NAME_db' angelegt, '$name' wird nach dem Ausrollen entfernt."
+        continue
+      fi
+    fi
     printf -v "ACTION_$kind" '%s' adopt
     say "$(kind_label "$kind"): Secret '$name' ist schon vorhanden und bleibt unverändert."
     continue
@@ -272,9 +312,9 @@ for kind in $SECRET_KINDS; do
       if [ -n "$v" ]; then declare_value oidc "$v"; ACTION_oidc=create; else declare_value oidc "$PLACEHOLDER"; ACTION_oidc=placeholder; fi ;;
     apns)
       p="$(get APNS_KEY_SOURCE '')"
-      if [ -z "$p" ] && [ "$APNS_ON" = 1 ] && [ "$NONINTERACTIVE" = 0 ]; then
-        printf 'Pfad der APNs-Schlüsseldatei (.p8): '; IFS= read -r p || die "Eingabe abgebrochen"
-      fi
+      v="$(provided_secret APNS_PRIVATE_KEY)"
+      if [ -z "$p" ] && [ -n "$v" ]; then p="$(tt_tmpfile)"; printf '%b\n' "$v" > "$p"; fi
+      if [ -z "$p" ] && [ "$APNS_ON" = 1 ] && [ "$NONINTERACTIVE" = 0 ]; then read_apns_key; p="$KEY_FILE"; fi
       if [ -n "$p" ]; then valid_p8 "$p" || die "APNS_KEY_SOURCE ungültig"; APNS_P8="$p"; ACTION_apns=create
       else declare_value apns "$PLACEHOLDER"; ACTION_apns=placeholder; fi ;;
   esac
@@ -290,11 +330,15 @@ echo
 echo "Zusammenfassung (Geheimnisse werden nicht angezeigt):"
 printf '  Stack: %s   Image: %s\n  Datenbank: %s@%s:%s/%s (TLS: %s)\n  Öffentlich: %s   Port: %s\n' \
   "$TIMETRACK_STACK" "$TIMETRACK_IMAGE" "$DB_USER" "$DB_HOST" "$DB_PORT" "$DB_NAME" "$DB_TLS" "$WEBAUTHN_ORIGIN" "$PUBLISHED_PORT"
+pad() { local n=$(( $2 - ${#1} )); printf '%s%*s' "$1" $(( n > 0 ? n : 0 )) ''; }   # pads by characters (printf %-Ns pads by bytes)
 for kind in $SECRET_KINDS; do
   name_var="NAME_$kind"; act_var="ACTION_$kind"
-  printf '  %-38s %-26s %s\n' "$(kind_label "$kind")" "${!name_var}" "$(case "${!act_var}" in adopt) echo 'vorhanden, unverändert' ;; create) echo 'wird angelegt (eingegeben)' ;; generate) echo 'wird angelegt (zufällig erzeugt)' ;; placeholder) echo 'Platzhalter (Funktion aus)' ;; *) echo 'Trockenlauf' ;; esac)"
+  printf '  %s %s %s\n' "$(pad "$(kind_label "$kind")" 38)" "$(pad "${!name_var}" 36)" "$(case "${!act_var}" in adopt) echo 'vorhanden, unverändert' ;; create) echo 'wird angelegt (eingegeben)' ;; replace) echo 'wird ersetzt (neu eingegeben)' ;; generate) echo 'wird angelegt (zufällig erzeugt)' ;; placeholder) echo 'Platzhalter (Funktion aus)' ;; *) echo 'wird angelegt' ;; esac)"
 done
-if [ "$DRY" = 1 ]; then echo; say "Trockenlauf beendet: nichts geschrieben, nichts angelegt."; exit 0; fi
+if [ "$DRY" = 1 ]; then
+  echo; [ "$DOCKER_READ" = 1 ] || echo "(Ohne erreichbares Docker steht bei vorhandenen Secrets 'wird angelegt': der echte Lauf lässt sie unverändert.)"
+  say "Trockenlauf beendet: nichts geschrieben, nichts angelegt."; exit 0
+fi
 if [ "$YES" = 0 ] && interactive; then confirm "Anlegen und ausrollen?" y || die "abgebrochen"; fi
 
 # ---------------------------------------------------------------- Step 6: write env file, create secrets
@@ -302,9 +346,12 @@ step "Env-Datei schreiben und Secrets anlegen"
 if [ ! -f "$ENV_FILE" ]; then
   if [ -n "$LEGACY_FILE" ]; then cp "$LEGACY_FILE" "$ENV_FILE"; chmod 600 "$ENV_FILE"
   else
-    printf '# Timetrack Swarm stack: written by deploy/swarm/setup.sh, changed with deploy/swarm/settings.sh. Mode 0600, not committed.\n# NO secret values here, only the NAMES of the Docker secrets. Reference: docs/installation/konfiguration.md\n' > "$ENV_FILE"
+    printf '# Timetrack Swarm stack: written by deploy/swarm/setup.sh, changed with deploy/swarm/settings.sh. Mode 0600, not committed.\n# NO secret values here, only the NAMES of the Docker secrets. Reference: .env.example, docs/installation/konfiguration.md\n' > "$ENV_FILE"
     chmod 600 "$ENV_FILE"
   fi
+elif ! grep -q 'written by deploy/swarm/setup.sh' "$ENV_FILE"; then
+  # An env file of an older installation is completed in place; the original stays as a copy.
+  bak="$ENV_FILE.bak.$(date -u +%Y%m%d%H%M%S)"; cp -p "$ENV_FILE" "$bak"; say "Kopie der bisherigen Datei: $bak"
 fi
 chmod 600 "$ENV_FILE"
 set_env() { env_set "$ENV_FILE" "$1" "$2"; }
@@ -321,16 +368,16 @@ if [ "$OIDC_ON" = 1 ]; then for k in OIDC_ISSUER OIDC_CLIENT_ID OIDC_NAME OIDC_S
 if [ "$APNS_ON" = 1 ]; then for k in APNS_KEY_ID APNS_TEAM_ID APNS_BUNDLE_IDS; do set_env "$k" "${!k}"; done; fi
 for kind in $SECRET_KINDS; do name_var="NAME_$kind"; set_env "$(kind_env_var "$kind")" "${!name_var}"; done
 say "Env-Datei geschrieben: $ENV_FILE (Modus 600)."
-if [ -n "$LEGACY_FILE" ]; then mv "$LEGACY_FILE" "$(dirname "$LEGACY_FILE")/.env.legacy"; say "Alte Datei umbenannt: $(dirname "$LEGACY_FILE")/.env.legacy (kann nach der Prüfung gelöscht werden)."; fi
+if [ -n "$LEGACY_FILE" ]; then mv "$LEGACY_FILE" "$LEGACY_FILE.legacy"; say "Ältere Datei umbenannt: $LEGACY_FILE.legacy (kann nach der Prüfung gelöscht werden)."; fi
 
 for kind in $SECRET_KINDS; do
   act_var="ACTION_$kind"; name_var="NAME_$kind"; act="${!act_var}"; name="${!name_var}"
   case "$act" in
     adopt) ;;
-    create|generate|placeholder)
+    create|generate|placeholder|replace)
       if [ "$kind" = apns ] && [ "$act" = create ]; then secret_create "$name" < "$APNS_P8"
       else value_of "$kind" | secret_create "$name"; fi
-      say "Secret '$name' angelegt ($(case "$act" in create) echo eingegeben ;; generate) echo zufällig erzeugt ;; *) echo Platzhalter ;; esac))." ;;
+      say "Secret '$name' angelegt ($(case "$act" in create|replace) echo eingegeben ;; generate) echo zufällig erzeugt ;; *) echo Platzhalter ;; esac))." ;;
   esac
 done
 if [ -n "$SAVE_DIR" ]; then
@@ -350,34 +397,14 @@ if [ "$NO_DEPLOY" = 1 ]; then
   echo; say "Ohne Deploy beendet (--no-deploy). Ausrollen: settings.sh apply (laufender Stack) bzw. dieses Skript ohne --no-deploy."; exit 0
 fi
 STACK="$TIMETRACK_STACK"
-if service_exists "${STACK}_backend"; then
-  step "Stack läuft schon: Konfiguration übernehmen"
-  run_image="$(svc_field "${STACK}_backend" '{{.Spec.TaskTemplate.ContainerSpec.Image}}')"
-  run_replicas="$(svc_field "${STACK}_backend" '{{.Spec.Mode.Replicated.Replicas}}')"
-  say "Das laufende Backend-Image und die Replikazahl bleiben erhalten; ein Versionswechsel läuft über update.sh."
-  deploy_stack "$ENV_FILE" "$STACK_FILE" "$STACK" "$run_image" "$run_replicas"
-  wait_state "${STACK}_backend" Running 240 || warn "Backend meldet nicht 'Running': docker service ps ${STACK}_backend"
-else
-  step "Erster Deploy: Migration, dann Backend"
-  want_replicas="$(env_get "$ENV_FILE" BACKEND_REPLICAS)"; want_replicas="${want_replicas:-1}"
-  say "Deploy mit 0 Backend-Replikaten, die Migration läuft zuerst ..."
-  deploy_stack "$ENV_FILE" "$STACK_FILE" "$STACK" "" 0
-  rc=0; wait_state "${STACK}_migrate" Complete 300 || rc=$?
-  [ "$rc" = 0 ] || die "Migrationsjob nicht abgeschlossen (docker service logs ${STACK}_migrate prüfen; meist stimmen Datenbank-Host, Benutzer oder Passwort nicht)."
-  say "Migration abgeschlossen, starte das Backend ..."
-  deploy_stack "$ENV_FILE" "$STACK_FILE" "$STACK" "" "$want_replicas"
-  wait_state "${STACK}_backend" Running 240 || warn "Backend meldet nicht 'Running': docker service ps ${STACK}_backend"
+step "Ausrollen: Migration, dann Backend"
+rollout_stack "$ENV_FILE" "$STACK_FILE" "$STACK"
+if [ "$ACTION_db" = replace ] && [ -n "$OLD_DB_NAME" ]; then
+  if docker secret rm "$OLD_DB_NAME" >/dev/null 2>&1; then say "Altes Datenbank-Secret '$OLD_DB_NAME' entfernt."
+  else warn "Altes Datenbank-Secret '$OLD_DB_NAME' wurde nicht entfernt (noch in Gebrauch?). Später: docker secret rm $OLD_DB_NAME"; fi
 fi
 port="$(env_get "$ENV_FILE" PUBLISHED_PORT)"; port="${port:-18080}"
-if command -v curl >/dev/null 2>&1; then
-  ok=0; deadline=$((SECONDS + ${SETUP_HEALTH_WAIT:-60}))
-  while :; do
-    if curl -fsS --max-time 3 "http://127.0.0.1:${port}/ready" >/dev/null 2>&1; then ok=1; break; fi
-    [ "$SECONDS" -lt "$deadline" ] || break
-    sleep 3
-  done
-  if [ "$ok" = 1 ]; then say "GET http://127.0.0.1:${port}/ready -> 200"
-  else warn "GET http://127.0.0.1:${port}/ready nicht erfolgreich (Datenbank, Migration und Secrets prüfen: docker service logs ${STACK}_backend)"; fi
-fi
+if ready_check "$port"; then say "GET http://127.0.0.1:${port}/ready -> 200"
+else die "Das Backend läuft, antwortet aber nicht auf GET http://127.0.0.1:${port}/ready (Datenbank, Migration und Secrets prüfen: docker service logs ${STACK}_backend)."; fi
 echo
 say "Fertig. Weiter: Einstellungen/Secrets ändern mit settings.sh, Updates mit update.sh. Reverse Proxy und TLS liegen außerhalb des Stacks (docs/DEPLOYMENT.md)."

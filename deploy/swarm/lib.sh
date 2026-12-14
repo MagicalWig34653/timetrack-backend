@@ -10,6 +10,56 @@ warn() { printf '[%s] WARNUNG: %s\n' "$(elapsed)" "$*" >&2; }
 die() { echo "[$(elapsed)] Fehler: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 wird benötigt, ist aber nicht installiert"; }
 
+# ---------------------------------------------------------------- where the env file lives
+# Deploy-branch clone: the file is `.env` in the root of the clone (the scripts live in deploy/swarm/); a flat directory: `.env`
+# next to the scripts; a development checkout (Package.swift in the root, `.env` there is the Compose file): deploy/swarm/stack.env.
+# `stack.env` next to the scripts is the name of the first version of these scripts and is still read (and moved to `.env`).
+env_file_for() { # script_dir
+  local d="$1" r
+  case "$d" in
+    */deploy/swarm)
+      r="$(cd "$d/../.." && pwd)"
+      if [ -f "$r/Package.swift" ]; then echo "$d/stack.env"; else echo "$r/.env"; fi ;;
+    *) echo "$d/.env" ;;
+  esac
+}
+legacy_env_for() { # script_dir env_file -> first existing older env file that is not the target; empty when none
+  local c
+  for c in "$1/stack.env" "$1/.env"; do
+    [ -f "$c" ] && [ "$c" != "$2" ] && { echo "$c"; return 0; }
+  done
+  return 0
+}
+# Finds the env file of an existing installation (no --env-file): the current location, then the older ones, then the cwd.
+find_env_file() { # script_dir
+  local c
+  for c in "$(env_file_for "$1")" "$1/stack.env" "$1/.env" ./.env ./stack.env; do
+    [ -f "$c" ] && { echo "$c"; return 0; }
+  done
+  return 0
+}
+# Temporary files (a pasted APNs key) live in one private directory that is removed on exit.
+TT_TMP=""
+tt_tmpfile() { [ -n "$TT_TMP" ] || TT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/tt-deploy.XXXXXX")"; mktemp "$TT_TMP/key.XXXXXX"; }
+tt_cleanup() { [ -z "$TT_TMP" ] || rm -rf "$TT_TMP"; }
+# shellcheck disable=SC2034 # KEY_FILE is read by setup.sh and settings.sh
+# Reads the APNs key: the path of the .p8 file OR the pasted content (hidden input). KEY_FILE = a file that holds the key.
+read_apns_key() {
+  local first f
+  printf 'APNs-Schlüssel (.p8): Pfad der Datei ODER den Inhalt einfügen (Eingabe wird nicht angezeigt): '
+  IFS= read -rs first || die "Eingabe abgebrochen"; echo
+  case "$first" in
+    *"-----BEGIN"*)
+      f="$(tt_tmpfile)"; printf '%s\n' "$first" > "$f"
+      while :; do
+        case "$first" in *"-----END"*) break ;; esac
+        IFS= read -rs first || die "Eingabe abgebrochen"; printf '%s\n' "$first" >> "$f"
+      done
+      echo; KEY_FILE="$f" ;;
+    *) KEY_FILE="$first" ;;
+  esac
+}
+
 # Content of placeholder secrets. Must match scripts/docker-entrypoint.sh and EnvironmentSanitizer in the backend:
 # an optional secret that holds this text counts as "not configured".
 # shellcheck disable=SC2034 # used by setup.sh
@@ -194,4 +244,74 @@ wait_state() { # service state timeout
   done
   echo "$svc: Zeitüberschreitung nach ${limit}s (letzter Zustand: ${st:-unbekannt})" >&2
   return 1
+}
+
+# ---------------------------------------------------------------- rollout (shared by setup.sh and settings.sh apply)
+task_state() { docker service ps "$1" --no-trunc --format '{{.CurrentState}}' 2>/dev/null | head -n 1 | cut -d' ' -f1; }
+newest_task() { docker service ps "$1" -q 2>/dev/null | head -n 1; }
+# true when the backend runs (>= 1 replica, newest task Running) and the newest migration job is Complete
+stack_ok() { # stack
+  local rep
+  service_exists "${1}_backend" || return 1
+  rep="$(svc_field "${1}_backend" '{{.Spec.Mode.Replicated.Replicas}}')"
+  [ "${rep:-0}" -ge 1 ] 2>/dev/null || return 1
+  [ "$(task_state "${1}_backend")" = Running ] && [ "$(task_state "${1}_migrate")" = Complete ]
+}
+# One line for the operator: why the migration job could not finish (read from its log).
+migrate_hint() { # service
+  local log; log="$(docker service logs --tail 40 "$1" 2>&1 | tr '[:upper:]' '[:lower:]')"
+  case "$log" in
+    *"access denied"*|*"authentication"*|*1045*) echo "Die Datenbank lehnt Benutzer oder Passwort ab. Passwort und Benutzer in der MariaDB prüfen, dann setup.sh erneut ausführen: es fragt das Passwort neu ab." ;;
+    *certificate*|*"tls"*|*"ssl"*) echo "Die Datenbank-Verbindung scheitert an TLS (Zertifikat). Ist die MariaDB ohne TLS erreichbar, setup.sh erneut ausführen und bei der Datenbank-TLS-Frage 'off' wählen (Standard); mit 'required' muss der Name in DB_HOST zum Serverzertifikat passen." ;;
+    *"unknown database"*|*1049*) echo "Die Datenbank existiert nicht: DB_NAME prüfen und die Datenbank in der MariaDB anlegen." ;;
+    *"connection refused"*|*"can't connect"*|*"timed out"*|*"timeout"*|*"no such host"*|*"unknown host"*|*"name or service"*) echo "Die Datenbank ist nicht erreichbar: DB_HOST und DB_PORT prüfen (von jedem Swarm-Knoten aus erreichbar?)." ;;
+    *) echo "Ursache im Log des Migrationsjobs: docker service logs $1" ;;
+  esac
+}
+# After a deploy: wait until the migration job has run again (or force one) and finished. Dies with the cause when it fails.
+wait_migration() { # stack previous_task_id
+  local m="${1}_migrate" prev="$2" rc=0
+  if [ -n "$prev" ]; then
+    for _ in 1 2 3 4 5 6 7 8 9 10; do [ "$(newest_task "$m")" != "$prev" ] && break; sleep 1; done
+    if [ "$(newest_task "$m")" = "$prev" ]; then
+      docker service update --force --quiet "$m" >/dev/null 2>&1 || true
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ "$(newest_task "$m")" != "$prev" ] && break; sleep 1; done
+    fi
+  fi
+  wait_state "$m" Complete "${SETUP_MIGRATE_WAIT:-300}" || rc=$?
+  [ "$rc" = 0 ] || die "Migrationsjob nicht abgeschlossen. $(migrate_hint "$m")"
+}
+# Brings the stack up with the env file. A running backend keeps its image and replica count (a version change is update.sh's
+# job). A backend with 0 replicas (first run, or a failed first run) starts the cold way: migration first, then the replicas.
+rollout_stack() { # env_file stack_file stack
+  local envf="$1" sf="$2" s="$3" rep="" image="" want prev=""
+  want="$(env_get "$envf" BACKEND_REPLICAS)"; want="${want:-1}"
+  if service_exists "${s}_backend"; then
+    rep="$(svc_field "${s}_backend" '{{.Spec.Mode.Replicated.Replicas}}')"
+    image="$(svc_field "${s}_backend" '{{.Spec.TaskTemplate.ContainerSpec.Image}}')"
+  fi
+  if [ "${rep:-0}" -ge 1 ] 2>/dev/null; then
+    say "Das laufende Backend-Image und die Replikazahl bleiben erhalten; ein Versionswechsel läuft über update.sh."
+    deploy_stack "$envf" "$sf" "$s" "$image" "$rep"
+    wait_state "${s}_backend" Running "${SETUP_BACKEND_WAIT:-240}" || die "Das Backend meldet nicht 'Running' (docker service ps ${s}_backend; docker service logs ${s}_backend)."
+    return 0
+  fi
+  service_exists "${s}_migrate" && prev="$(newest_task "${s}_migrate")"
+  say "Deploy mit 0 Backend-Replikaten, die Migration läuft zuerst ..."
+  deploy_stack "$envf" "$sf" "$s" "" 0
+  wait_migration "$s" "$prev"
+  if [ "$want" = 0 ]; then say "BACKEND_REPLICAS=0: das Backend bleibt aus."; return 0; fi
+  say "Migration abgeschlossen, starte das Backend ($want Replikat(e)) ..."
+  deploy_stack "$envf" "$sf" "$s" "" "$want"
+  wait_state "${s}_backend" Running "${SETUP_BACKEND_WAIT:-240}" || die "Das Backend meldet nicht 'Running' (docker service ps ${s}_backend; docker service logs ${s}_backend)."
+}
+# GET /ready on the published port of this node; waits up to SETUP_HEALTH_WAIT seconds (default 60).
+ready_check() { # port
+  command -v curl >/dev/null 2>&1 || { warn "curl fehlt: /ready nicht geprüft"; return 0; }
+  local deadline=$((SECONDS + ${SETUP_HEALTH_WAIT:-60}))
+  while :; do
+    curl -fsS --max-time 3 "http://127.0.0.1:${1}/ready" >/dev/null 2>&1 && return 0
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 3
+  done
 }

@@ -31,10 +31,10 @@ Compose startet den Migrationsdienst bei jedem `up -d` vor dem Backend (`service
 ## Swarm (Cluster)
 
 ```sh
-cd <dein-Ordner-mit-stack.env>
+cd <Wurzelordner-des-deploy-Klons>/deploy/swarm
 # 1. Backup der Datenbank (siehe unten)
-# 2. in stack.env den neuen Tag eintragen (TIMETRACK_IMAGE=…), dann laden:
-set -a; . ./stack.env; set +a
+# 2. in der .env (Wurzelordner des Klons) den neuen Tag eintragen (TIMETRACK_IMAGE=…), dann laden:
+set -a; . ../../.env; set +a
 
 # 3. Migration mit dem NEUEN Image; abwarten bis „Complete"
 docker service update --force --with-registry-auth --image "$TIMETRACK_IMAGE" timetrack_migrate
@@ -57,8 +57,8 @@ Während eines Rolling Updates laufen kurz alte und neue Replikas nebeneinander.
 `deploy/swarm/update.sh` erledigt die Schritte 2 bis 4 in einem Lauf: Es sucht auf GHCR den neuesten `sha-<Commit>`-Tag (den Tag, der auf denselben Stand wie `latest` zeigt; gefunden in konstanter Zeit über das Image-Label `org.opencontainers.image.revision` und gegen den Digest von `latest` geprüft, nur als Rückfall werden alle Tags verglichen, damit es auch mit sehr vielen Images schnell bleibt), schreibt ihn als `TIMETRACK_IMAGE` in deine `stack.env` (Sicherung als `.env.bak`; eine alte `.env` wird noch gelesen), führt den Migrations-Job mit dem neuen Image aus, wartet auf „Complete“ und stellt erst danach das Backend per Rolling Update um. Schlägt die Migration fehl, bleibt das Backend unverändert.
 
 ```sh
-deploy/swarm/update.sh --env-file ./stack.env --dry-run   # nur anzeigen, was passieren würde
-deploy/swarm/update.sh --env-file ./stack.env             # fragt vorher nach der Datenbanksicherung
+deploy/swarm/update.sh --dry-run   # nur anzeigen, was passieren würde
+deploy/swarm/update.sh                                  # fragt vorher nach der Datenbanksicherung
 deploy/swarm/update.sh --tag sha-6c074f7 --yes            # bestimmten Stand erzwingen, ohne Rückfrage
 ```
 

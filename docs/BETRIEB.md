@@ -15,7 +15,7 @@ Architektur der Speicherung: [ARCHITEKTUR.md](ARCHITEKTUR.md), Abschnitt 6.
 | `STORAGE_SECRET_KEY` | Docker-Secret `tt_storage_secret_key` | getrennt, z. B. Passwortmanager | **nein, nie** |
 | `VAPID_PRIVATE_KEY` | Docker-Secret `tt_vapid_private_key` | getrennt | **nein, nie** |
 | DB-Passwort, `SMTP_PASSWORD`, `OIDC_CLIENT_SECRET` | Docker-Secrets | getrennt (wiederherstellbar durch neues Passwort, kein Datenverlust) | **nein, nie** |
-| Stack-Variablen (`stack.env`), Proxy-Konfiguration | Betreiber | im Konfigurations-Repository des Betreibers | nein |
+| Stack-Variablen (`.env`), Proxy-Konfiguration | Betreiber | im Konfigurations-Repository des Betreibers | nein |
 | Gebaute PWA, Image | Registry, PWA-Repo | reproduzierbar aus den Quellen | nein |
 
 Optionale Härtung der Speicher-Einstellungen (SEC-09, Review 01.11.2026): Ohne Angabe darf ein Administrator jeden `http(s)`-Endpunkt und jedes beschreibbare Verzeichnis eintragen (Betreiberrisiko bei kompromittiertem Admin-Konto: Anfragen in interne Netze, Schreiben außerhalb des Datenverzeichnisses). Wer das einschränken will, setzt Umgebungsvariablen: `STORAGE_S3_ALLOWED_HOSTS` (kommagetrennte Hostnamen, exakter Vergleich ohne Beachtung der Groß-/Kleinschreibung) und `STORAGE_LOCAL_ROOT` (Verzeichnis, unterhalb dessen der lokale Speicherpfad liegen muss, nach Auflösen von Symlinks). Gespeicherte Einstellungen außerhalb der Liste werden nicht mehr benutzt (`storage_unavailable`). Weiterleitungen des S3-Clients bleiben unverändert (der Vapor-Client folgt ihnen; mit gesetzter Host-Liste bleibt nur der erste Host kontrolliert).
@@ -153,12 +153,12 @@ docker secret create tt_db_password /pfad/zur/datei-mit-dem-db-passwort
 ```
 
 Außerdem: leere Datenbank samt Benutzer auf dem MariaDB-Server, die gebaute PWA ist im Image enthalten (kein Kopieren auf den Knoten), und
-`deploy/swarm/setup.sh` schreibt `stack.env` (Vorlage `stack.env.example`). Docker-Secrets sind unveränderlich: `settings.sh secret-rotate` legt ein neues Secret mit neuem Namen an, stellt um und entfernt das alte. `STORAGE_SECRET_KEY` nie rotieren, ohne S3-Zugangsdaten neu einzutragen.
+`deploy/swarm/setup.sh` schreibt `.env` (im deploy-Klon im Wurzelordner, neben den Skripten, wenn sie lose kopiert wurden; Vorlage `stack.env.example`/`.env.example`). Docker-Secrets sind unveränderlich: `settings.sh secret-rotate` legt ein neues Secret mit neuem Namen an, stellt um und entfernt das alte. `STORAGE_SECRET_KEY` nie rotieren, ohne S3-Zugangsdaten neu einzutragen.
 
 ### 5.2 Erstes Deployment und Updates
 
 ```sh
-set -a; . deploy/swarm/stack.env; set +a
+set -a; . ./.env; set +a        # .env im Wurzelordner des deploy-Klons
 docker stack config -c deploy/swarm/stack.yaml >/dev/null        # Darstellung prüfen
 docker stack deploy --with-registry-auth -c deploy/swarm/stack.yaml timetrack
 docker service logs timetrack_migrate                            # je Migration eine Zeile "Finished prepare"; Job-Status "Complete"
@@ -237,7 +237,7 @@ Einrichtung:
 1. Netz des Proxys bestimmen, so eng wie möglich. Hinter dem Routing Mesh ist das das Subnetz des `ingress`-Netzes:
    `docker network inspect ingress --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}'`. Ein ganzes Netz zu vertrauen ist nur dann sicher, wenn dort ausschließlich der Proxy (und keine
    anderen, von Angreifern erreichbaren Dienste) Verbindungen zum Backend aufbauen kann. Besser ist ein eigenes Netz nur für Proxy und Backend oder die feste Proxy-Adresse als `/32`.
-2. `TRUSTED_PROXY_CIDRS=<Netz>[,<Netz>...]` in `stack.env` (bzw. `.env` bei Compose) setzen; optional `TRUSTED_PROXY_HEADER`. Ein ungültiger Eintrag verhindert den Start (Fehler nennt den Schlüssel).
+2. `TRUSTED_PROXY_CIDRS=<Netz>[,<Netz>...]` in `.env` setzen; optional `TRUSTED_PROXY_HEADER`. Ein ungültiger Eintrag verhindert den Start (Fehler nennt den Schlüssel).
 3. Prüfen: Zwei Clients nacheinander gegen den Proxy (`POST /api/v1/auth/login/options`, mehr als 60-mal von Client A) dürfen Client B nicht sperren.
 4. Prüfen (Firewall): Ein direkter Aufruf des Knoten-Ports von einem anderen Rechner (nicht dem Proxy) muss scheitern. Gelingt er, setzt ein gefälschter Header (`curl -H 'X-Forwarded-For: 203.0.113.9' http://<Knoten>:18080/…`, mehr als 60-mal mit wechselnden Werten) den Zähler zurück: dann ist die Firewall unvollständig. Der Zähler darf durch wechselnde Header nicht umgangen werden.
 

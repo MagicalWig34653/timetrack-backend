@@ -13,7 +13,8 @@ Auf dem Manager-Knoten:
 ```sh
 mkdir -p ~/timetrack-deploy && cd ~/timetrack-deploy
 B=https://github.com/MagicalWig34653/timetrack-backend/raw/main/deploy/swarm
-for f in stack.yaml lib.sh setup.sh settings.sh update.sh stack.env.example; do curl -fsSLO $B/$f; done
+for f in stack.yaml lib.sh setup.sh settings.sh update.sh; do curl -fsSLO $B/$f; done
+curl -fsSL -o .env.example $B/stack.env.example      # nur zum Nachlesen aller Variablen; setup.sh schreibt die .env selbst
 chmod +x setup.sh settings.sh update.sh
 ```
 
@@ -25,12 +26,12 @@ Lege Datenbank und Benutzer an: [Eigene MariaDB vorbereiten](mariadb.md). Das Pa
 
 ```sh
 ./setup.sh --dry-run        # Probelauf: fragt alles ab, legt nichts an
-./setup.sh                  # Einrichtung: fragt, legt Secrets an, schreibt stack.env, rollt aus
+./setup.sh                  # Einrichtung: fragt, legt Secrets an, schreibt .env, rollt aus
 ```
 
 Das Skript fragt Datenbank, öffentliche Domain, Image, Proxy-Netz und optionale Blöcke (E-Mail, OpenID Connect, APNs) ab. **Alle Secrets gibst du direkt ein** (verdeckt, zweimal), auch das Datenbank-Passwort; es gibt keine Passwortdatei mehr. Zufallsschlüssel (`STORAGE_SECRET_KEY`, VAPID-Schlüssel) erzeugt das Skript selbst; mit `--save-generated VERZEICHNIS` legt es sie zusätzlich als 0600-Dateien für den Passwortmanager ab. Nicht gesetzte optionale Secrets werden als Platzhalter angelegt (Funktion aus). Vorhandene Secrets bleiben unverändert (Wiederholung ist gefahrlos).
 
-Das Datenbank-Passwort muss mit dem `CREATE USER` aus [Eigene MariaDB vorbereiten](mariadb.md) übereinstimmen. Das Skript schreibt `stack.env` (Modus 600, enthält nur Secret-**Namen**, nie Werte), rollt zuerst mit 0 Replikaten aus, wartet auf den Migrationsjob, startet dann das Backend und prüft `/ready`. Ohne Rückfragen (Automatisierung): `--non-interactive --answers-file DATEI` (Werte `DB_PASSWORD=…`, `PUBLIC_DOMAIN=…`; Datei Modus 600). **Migration eines alten Servers:** eine vorhandene `.env` und die alten `tt_*`-Secrets (auch umbenannte) übernimmt `setup.sh` unverändert; die `.env` bleibt als `.env.legacy` liegen. Details: [Deployment-Anleitung](../DEPLOYMENT.md), Abschnitt 4.
+Das Datenbank-Passwort muss mit dem `CREATE USER` aus [Eigene MariaDB vorbereiten](mariadb.md) übereinstimmen. Das Skript schreibt `.env` (Modus 600, enthält nur Secret-**Namen**, nie Werte), rollt zuerst mit 0 Replikaten aus, wartet auf den Migrationsjob, startet dann das Backend und prüft `/ready`. Ohne Rückfragen (Automatisierung): `--non-interactive --answers-file DATEI` (Werte `DB_PASSWORD=…`, `PUBLIC_DOMAIN=…`; Datei Modus 600). **Migration eines alten Servers:** eine vorhandene `.env` und die alten `tt_*`-Secrets (auch umbenannte) übernimmt `setup.sh` unverändert; die `.env` bleibt als `.env.legacy` liegen. Details: [Deployment-Anleitung](../DEPLOYMENT.md), Abschnitt 4.
 
 Prüfen: `./settings.sh show` zeigt Secrets (ohne Werte) und Einstellungen.
 

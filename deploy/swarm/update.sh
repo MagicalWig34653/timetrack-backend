@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Update a running Swarm stack to the newest published image (or roll it back), and keep this script current.
 #
-# Update flow: find the newest `sha-<commit>` tag on GHCR, write it into .env (TIMETRACK_IMAGE, backup .env.bak), run
+# Update flow: find the newest `sha-<commit>` tag on GHCR, write it into the env file .env (TIMETRACK_IMAGE, backup .env.bak), run
 # the migration job with the new image, then roll the backend and check /ready. A missing `<stack>_migrate` service
 # (for example removed by hand) is recreated from the stack file instead of aborting. Every abort is reported loudly
 # (step, line, command, exit code); the script never ends silently. Details: docs/DEPLOYMENT.md, docs/UPDATE.md.
 # Language: code and comments are English, all output for the operator is German.
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.6.0"
+SCRIPT_VERSION="2.7.0"
 SCRIPT_PATH="${BASH_SOURCE[0]}"
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 
@@ -48,7 +48,7 @@ Modi (Standard: Update auf das neueste Image):
   --self-update     dieses Skript vom deploy-Branch holen (zeigt Unterschiede, fragt nach, sichert update.sh.prev)
   --version         Skriptversion anzeigen
 Optionen:
-  --env-file FILE   Stack-Variablen (Standard: ./stack.env, sonst die Datei neben dem Skript; eine alte .env wird noch gelesen)
+  --env-file FILE   Stack-Variablen (Standard: .env im Wurzelordner des Klons bzw. neben dem Skript; die ältere stack.env wird noch gelesen)
   --stack-file FILE Stack-Datei für Driftprüfung und Wiederherstellung (Standard: stack.yaml neben dem Skript)
   --stack-override FILE  zusätzliche Compose-Datei (Overlay) hinter der Stack-Datei, wiederholbar (auch STACK_OVERRIDE_FILES, durch Leerzeichen getrennt)
   --tag TAG         diesen Tag verwenden (z. B. sha-6c074f7 oder 0.1.0) statt des neuesten sha-Tags
@@ -175,11 +175,15 @@ curlb() { curl --connect-timeout 10 --max-time 30 "$@"; }
 
 # ---- env file and image names ------------------------------------------------------------------------------------------
 if [ -z "$ENV_FILE" ]; then
-  if [ -f ./stack.env ]; then ENV_FILE=./stack.env
-  elif [ -f "$SCRIPT_DIR/stack.env" ]; then ENV_FILE="$SCRIPT_DIR/stack.env"
-  elif [ -f ./.env ]; then ENV_FILE=./.env; warn "Alte Konfiguration ./.env: setup.sh übernimmt sie nach stack.env (Migration, vorhandene Secrets bleiben)."
-  elif [ -f "$SCRIPT_DIR/.env" ]; then ENV_FILE="$SCRIPT_DIR/.env"; warn "Alte Konfiguration $SCRIPT_DIR/.env: setup.sh übernimmt sie nach stack.env (Migration, vorhandene Secrets bleiben)."
-  else die "Keine stack.env gefunden (weder ./stack.env noch neben dem Skript). Zuerst setup.sh ausführen oder mit --env-file angeben."; fi
+  # Same places as setup.sh/settings.sh (lib.sh: find_env_file); update.sh stays one self-contained file (--self-update).
+  _d="$SCRIPT_DIR"; _cands=""
+  case "$_d" in
+    */deploy/swarm) _r="$(cd "$_d/../.." && pwd)"; if [ -f "$_r/Package.swift" ]; then _cands="$_d/stack.env"; else _cands="$_r/.env"; fi ;;
+    *) _cands="$_d/.env" ;;
+  esac
+  for _c in $_cands "$_d/stack.env" "$_d/.env" ./.env ./stack.env; do [ -f "$_c" ] && { ENV_FILE="$_c"; break; }; done
+  [ -n "$ENV_FILE" ] || die "Keine .env gefunden (weder im Wurzelordner noch neben dem Skript). Zuerst setup.sh ausführen oder mit --env-file angeben."
+  case "$ENV_FILE" in */stack.env) [ "$ENV_FILE" = "$_d/stack.env" ] && [ -n "${_r:-}" ] && [ -f "${_r:-/nonexistent}/Package.swift" ] || warn "Die Datei $ENV_FILE ist ein älterer Name: setup.sh zieht sie nach .env um (vorhandene Secrets bleiben)." ;; esac
 fi
 [ -f "$ENV_FILE" ] || die "Env-Datei nicht gefunden: $ENV_FILE"
 env_get() { sed -n "s/^$2=//p" "$1" | tail -n 1 | tr -d "\"'" || true; }
