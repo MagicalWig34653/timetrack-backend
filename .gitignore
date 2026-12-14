@@ -1,0 +1,10 @@
+# Local operating data, never commit
+.env
+.env.bak
+.env.bak.*
+.env.legacy
+deploy/swarm/stack.env
+deploy/swarm/stack.env.legacy
+deploy/swarm/.env
+deploy/swarm/.env.legacy
+.DS_Store

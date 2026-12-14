@@ -52,8 +52,8 @@ Der Server braucht vier Werte: `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_IDS` 
    ```
 
    Das Skript prüft ohne Ausgabe, dass die Datei ein unverschlüsselter EC-P-256-Schlüssel im PEM-Format ist, übergibt ihn nur über stdin und überschreibt nie ein vorhandenes Secret. Danach die Datei aus dem Arbeitsverzeichnis löschen.
-2. `stack.yaml` bleibt unverändert: `APNS_*` und das Secret `tt_apns_private_key` sind schon durchgereicht; die Werte stehen in der `stack.env`.
-3. In `stack.env` eintragen (`./settings.sh set APNS_KEY_ID=… …` prüft die Werte):
+2. `stack.yaml` bleibt unverändert: `APNS_*` und das Secret `tt_apns_private_key` sind schon durchgereicht; die Werte stehen in der `.env`.
+3. In `.env` eintragen (`./settings.sh set APNS_KEY_ID=… …` prüft die Werte):
 
    ```
    APNS_KEY_ID=ABCDE12345
