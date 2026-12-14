@@ -231,23 +231,50 @@ deploy_stack() { # env_file stack_file stack image replicas
          die "docker stack deploy ist fehlgeschlagen (${e:-keine Meldung}). Pflichtvariablen, Secrets (docker secret ls) und Overlays prüfen."; }
   rm -f "${TMPDIR:-/tmp}/.tt-deploy-err.$$"
 }
-# Waits until the first (newest) task of a service reports a state starting with $2 (Complete|Running).
+# State word of the newest task of a service. `docker service ps` lists a finished older task BEFORE the running one, so the
+# backend is asked for the newest task that is meant to run (mode "running"); a job (migration) takes the first line (mode "any").
+task_state() { # service [running|any]
+  docker service ps "$1" --no-trunc --format '{{.DesiredState}}|{{.CurrentState}}' 2>/dev/null \
+    | awk -F'|' -v m="${2:-any}" 'm=="running" && $1!="Running" {next} {split($2,a," "); print a[1]; exit}'
+}
+# Waits until the newest task of a service reports a state starting with $2 (Complete|Running); says every 30 s what it waits for.
 wait_state() { # service state timeout
-  local svc="$1" want="$2" limit="${3:-180}" start=$SECONDS st
+  local svc="$1" want="$2" limit="${3:-180}" start=$SECONDS st mode=any next=30
+  [ "$want" = Running ] && mode=running
   while [ $((SECONDS - start)) -lt "$limit" ]; do
-    st="$(docker service ps "$svc" --no-trunc --format '{{.CurrentState}}' 2>/dev/null | head -n 1)"
+    st="$(task_state "$svc" "$mode")"
     case "$st" in
       "$want"*) return 0 ;;
       Failed*|Rejected*|Orphaned*) [ "$want" = Complete ] && { echo "$svc: $st" >&2; return 2; } ;;
     esac
+    if [ $((SECONDS - start)) -ge "$next" ]; then
+      say "... '$svc' ist noch nicht $want (Zustand: ${st:-keine Aufgabe}, $((SECONDS - start)) s von $limit s)"; next=$((next + 30))
+    fi
     sleep 2
   done
   echo "$svc: Zeitüberschreitung nach ${limit}s (letzter Zustand: ${st:-unbekannt})" >&2
   return 1
 }
+# When the service was updated by the deploy just made, waits until Swarm finishes that update. Swarm rolls a failing update back by
+# itself (failure_action: rollback) and the old tasks then run again: "Running" alone would hide that. Returns 3 on a rollback.
+# $2 is UpdateStatus.StartedAt from BEFORE the deploy: an unchanged value means no update took place (a stale status is ignored).
+wait_update() { # service started_before timeout
+  local svc="$1" before="$2" limit="${3:-240}" start=$SECONDS st state started next=30
+  while :; do
+    st="$(svc_field "$svc" '{{if .UpdateStatus}}{{.UpdateStatus.State}}|{{.UpdateStatus.StartedAt}}{{end}}')"
+    state="${st%%|*}"; started="${st#*|}"
+    { [ -z "$st" ] || [ "$started" = "$before" ]; } && return 0
+    case "$state" in
+      completed) return 0 ;;
+      rollback_started|rollback_completed|paused) return 3 ;;
+    esac
+    [ $((SECONDS - start)) -lt "$limit" ] || return 1
+    if [ $((SECONDS - start)) -ge "$next" ]; then say "... Swarm aktualisiert '$svc' noch (Zustand: ${state:-unbekannt}, $((SECONDS - start)) s von $limit s)"; next=$((next + 30)); fi
+    sleep 2
+  done
+}
 
 # ---------------------------------------------------------------- rollout (shared by setup.sh and settings.sh apply)
-task_state() { docker service ps "$1" --no-trunc --format '{{.CurrentState}}' 2>/dev/null | head -n 1 | cut -d' ' -f1; }
 newest_task() { docker service ps "$1" -q 2>/dev/null | head -n 1; }
 # true when the backend runs (>= 1 replica, newest task Running) and the newest migration job is Complete
 stack_ok() { # stack
@@ -255,11 +282,23 @@ stack_ok() { # stack
   service_exists "${1}_backend" || return 1
   rep="$(svc_field "${1}_backend" '{{.Spec.Mode.Replicated.Replicas}}')"
   [ "${rep:-0}" -ge 1 ] 2>/dev/null || return 1
-  [ "$(task_state "${1}_backend")" = Running ] && [ "$(task_state "${1}_migrate")" = Complete ]
+  [ "$(task_state "${1}_backend" running)" = Running ] && [ "$(task_state "${1}_migrate")" = Complete ]
+}
+# Removes a secret; Swarm refuses while a task that used it is still shutting down, so it is retried for up to $2 seconds.
+# On failure SECRET_RM_ERR holds the last message of Docker.
+secret_rm_wait() { # name seconds
+  local deadline=$((SECONDS + ${2:-0}))
+  SECRET_RM_ERR=""
+  while :; do
+    SECRET_RM_ERR="$(docker secret rm "$1" 2>&1 >/dev/null)" && { SECRET_RM_ERR=""; return 0; }
+    SECRET_RM_ERR="$(printf '%s' "$SECRET_RM_ERR" | head -n 1 | cut -c1-160)"
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 3
+  done
 }
 # One line for the operator: why the migration job could not finish (read from its log).
 migrate_hint() { # service
-  local log; log="$(docker service logs --tail 40 "$1" 2>&1 | tr '[:upper:]' '[:lower:]')"
+  local log; log="$(docker service logs --tail 2000 "$1" 2>&1 | tr '[:upper:]' '[:lower:]')"
   case "$log" in
     *"access denied"*|*"authentication"*|*1045*) echo "Die Datenbank lehnt Benutzer oder Passwort ab. Passwort und Benutzer in der MariaDB prüfen, dann setup.sh erneut ausführen: es fragt das Passwort neu ab." ;;
     *certificate*|*"tls"*|*"ssl"*) echo "Die Datenbank-Verbindung scheitert an TLS (Zertifikat). Ist die MariaDB ohne TLS erreichbar, setup.sh erneut ausführen und bei der Datenbank-TLS-Frage 'off' wählen (Standard); mit 'required' muss der Name in DB_HOST zum Serverzertifikat passen." ;;
@@ -284,7 +323,7 @@ wait_migration() { # stack previous_task_id
 # Brings the stack up with the env file. A running backend keeps its image and replica count (a version change is update.sh's
 # job). A backend with 0 replicas (first run, or a failed first run) starts the cold way: migration first, then the replicas.
 rollout_stack() { # env_file stack_file stack
-  local envf="$1" sf="$2" s="$3" rep="" image="" want prev=""
+  local envf="$1" sf="$2" s="$3" rep="" image="" want prev="" started=""
   want="$(env_get "$envf" BACKEND_REPLICAS)"; want="${want:-1}"
   if service_exists "${s}_backend"; then
     rep="$(svc_field "${s}_backend" '{{.Spec.Mode.Replicated.Replicas}}')"
@@ -292,8 +331,14 @@ rollout_stack() { # env_file stack_file stack
   fi
   if [ "${rep:-0}" -ge 1 ] 2>/dev/null; then
     say "Das laufende Backend-Image und die Replikazahl bleiben erhalten; ein Versionswechsel läuft über update.sh."
+    started="$(svc_field "${s}_backend" '{{if .UpdateStatus}}{{.UpdateStatus.StartedAt}}{{end}}')"
     deploy_stack "$envf" "$sf" "$s" "$image" "$rep"
     wait_state "${s}_backend" Running "${SETUP_BACKEND_WAIT:-240}" || die "Das Backend meldet nicht 'Running' (docker service ps ${s}_backend; docker service logs ${s}_backend)."
+    wait_update "${s}_backend" "$started" "${SETUP_BACKEND_WAIT:-240}" || {
+      case $? in
+        3) die "Swarm hat das Update des Backends zurückgerollt: die neue Konfiguration startet nicht (docker service logs ${s}_backend). Der alte Stand läuft weiter." ;;
+        *) die "Das Update des Backends wurde nicht rechtzeitig abgeschlossen (docker service ps ${s}_backend)." ;;
+      esac; }
     return 0
   fi
   service_exists "${s}_migrate" && prev="$(newest_task "${s}_migrate")"

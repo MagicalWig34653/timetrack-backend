@@ -43,7 +43,7 @@ services:
       DB_TLS: ${DB_TLS:-off}
       AUTO_MIGRATE: "false"
     secrets:
-      - tt_db_password
+      - source: tt_db_password
     read_only: true
     tmpfs:
       - /tmp
@@ -136,12 +136,12 @@ services:
       LOG_TIMESTAMPS: "${LOG_TIMESTAMPS:-true}"                 # UTC timestamp at the start of every log line (false = off)
       PWA_STATIC_DIR: /srv/pwa                                  # fixed: the PWA is part of the image
     secrets:
-      - tt_db_password
-      - tt_storage_secret_key
-      - tt_vapid_private_key
-      - tt_smtp_password
-      - tt_oidc_client_secret
-      - tt_apns_private_key
+      - source: tt_db_password
+      - source: tt_storage_secret_key
+      - source: tt_vapid_private_key
+      - source: tt_smtp_password
+      - source: tt_oidc_client_secret
+      - source: tt_apns_private_key
     # Default: NO volumes. The PWA is built into the image and uploaded files are stored in the database (admin UI: storage
     # rule "everything -> database" plus a global upload limit). S3 storage also needs no volume (admin UI, secret in the DB).
     # OPTIONAL local-path file storage (the admin then sets the path /data/files in a storage rule). Uncomment BOTH this block
