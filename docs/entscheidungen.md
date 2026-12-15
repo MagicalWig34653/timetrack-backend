@@ -33,3 +33,8 @@ Diese Datei hält nur kurze Einträge (Datum, Entscheidung, Grund), die keinen e
 
 - **Entscheidung:** (1) Der Zustand des Backends wird aus Soll-/Ist-Zustand der Tasks gelesen (`DesiredState|CurrentState`), nicht mehr aus der ersten Zeile von `docker service ps` (beendete Tasks stehen davor). (2) Beim Ausrollen eines laufenden Stacks wird zusätzlich der `UpdateStatus` von Swarm geprüft: ein von Swarm zurückgerolltes Update ist ein Fehler, auch wenn der alte Task wieder `Running` meldet. (3) Das Entfernen eines Secrets wird bis zu 90 s wiederholt (`SETUP_SECRET_RM_WAIT`), die Meldung nennt das tatsächliche Ergebnis samt Docker-Text. (4) `stack.yaml` verwendet die Langform `source:` für Secrets wie die Todolino-Vorlage; `networks` wird **nicht** übernommen (legt am laufenden Stack ein neues Netz an, Proxy-Doku geht vom Standardnetz aus), Folgekarte im Todolino-Projekt.
 - **Grund:** Abnahme-Befunde N1 bis N5. Kein neues Verhalten über die Befunde hinaus; keine neuen Abhängigkeiten.
+
+## 15.12.2026: Pflege-Runde nur Bericht, Umsetzung je Karte (f-9e6d9095)
+
+- **Entscheidung:** Die Pflege-Runde ändert keinen Produktcode. Der Bericht mit offenen Befunden bleibt außerhalb des Repositories; höchstens drei Aufräumkarten werden einzeln umgesetzt.
+- **Grund:** Auftrag Brain (Pflege-Takt); das Repository ist öffentlich, offene Befunde werden dort erst mit ihrer Behebung beschrieben.
