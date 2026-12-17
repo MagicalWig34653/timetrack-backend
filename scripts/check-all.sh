@@ -86,11 +86,11 @@ compose_config() {
 }
 
 stack_config() {
-  (set -a; . deploy/swarm/.env.example; set +a; docker stack config -c deploy/swarm/stack.yaml >/dev/null) || return 1
+  (set -a; . deploy/swarm/stack.env.example; set +a; docker stack config -c deploy/swarm/stack.yaml >/dev/null) || return 1
   # Only the required variables (everything else empty/unset), and the example overlay merged.
   env -i PATH="$PATH" HOME="${HOME:-/}" TIMETRACK_IMAGE=x/y:z DB_HOST=db.example.test PUBLIC_BASE_URL=https://t.example.test \
     WEBAUTHN_RP_ID=t.example.test WEBAUTHN_ORIGIN=https://t.example.test docker stack config -c deploy/swarm/stack.yaml >/dev/null || return 1
-  (set -a; . deploy/swarm/.env.example; set +a; docker stack config -c deploy/swarm/stack.yaml -c deploy/swarm/override.example.yaml >/dev/null) || return 1
+  (set -a; . deploy/swarm/stack.env.example; set +a; docker stack config -c deploy/swarm/stack.yaml -c deploy/swarm/override.example.yaml >/dev/null) || return 1
   (cd deploy/compose && docker compose --env-file .env.example config -q)
 }
 
@@ -112,6 +112,7 @@ else skip_step "contract and YAML parse" "python3 not installed"; fi
 
 run_step "shell syntax (bash -n) and shellcheck" shell_syntax
 run_step "update.sh offline tests (stub docker)" scripts/test-update.sh
+run_step "setup.sh/settings.sh offline tests (stub docker, pseudo terminal)" scripts/test-setup.sh
 
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   run_step "docker compose config (dev compose, all profiles)" compose_config

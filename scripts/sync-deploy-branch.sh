@@ -6,12 +6,26 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 SRC="$(git rev-parse --verify main)"
 FILES=(
-  deploy/swarm/stack.yaml deploy/swarm/create-secrets.sh deploy/swarm/update.sh
-  deploy/swarm/migrate-dir.sh deploy/swarm/override.example.yaml deploy/swarm/.env.example
+  deploy/swarm/stack.yaml deploy/swarm/lib.sh deploy/swarm/setup.sh deploy/swarm/settings.sh deploy/swarm/update.sh
+  deploy/swarm/migrate-dir.sh deploy/swarm/override.example.yaml
   docs/DEPLOYMENT.md docs/UPDATE.md docs/BETRIEB.md docs/installation LICENSE
 )
 TMP="$(mktemp -d)"; IDX="$(mktemp -u)"; trap 'rm -rf "$TMP" "$IDX" "$IDX.lock"' EXIT
 git archive "$SRC" "${FILES[@]}" | tar -x -C "$TMP"
+# The env template sits in the root of the branch (the scripts write `.env` there); in main it is deploy/swarm/stack.env.example.
+git show "$SRC:deploy/swarm/stack.env.example" > "$TMP/.env.example"
+cat > "$TMP/.gitignore" <<'GI'
+# Local operating data, never commit
+.env
+.env.bak
+.env.bak.*
+.env.legacy
+deploy/swarm/stack.env
+deploy/swarm/stack.env.legacy
+deploy/swarm/.env
+deploy/swarm/.env.legacy
+.DS_Store
+GI
 cat > "$TMP/README.md" <<'MD'
 # Timetrack – Deploy
 
@@ -19,7 +33,10 @@ Dieser Branch enthält nur Stack-Datei, Skripte und Betriebsdokumentation für D
 Er wird automatisch aus `main` erzeugt (`scripts/sync-deploy-branch.sh`); Änderungen bitte dort vornehmen.
 
 - Anleitung: `docs/DEPLOYMENT.md`, Updates: `docs/UPDATE.md`
-- Secrets: `deploy/swarm/create-secrets.sh` (bei bestehendem Stack `--add-only`)
+- Einrichtung: `deploy/swarm/setup.sh` fragt alle Einstellungen und Secrets ab (Zufallsschlüssel erzeugt es selbst), schreibt
+  `.env` im Wurzelordner (Vorlage: `.env.example`, nicht im Git) und rollt aus; bei einem bestehenden Stack mit `.env` und
+  `tt_*`-Secrets übernimmt es beides (Migration)
+- Einstellungen und Secret-Rotation: `deploy/swarm/settings.sh` (`show`, `set`, `secret-rotate`, `apply`)
 - Update: `deploy/swarm/update.sh` (`--status`, `--rollback`, `--dry-run`); neueste Fassung des Skripts: `deploy/swarm/update.sh --self-update`
   oder `git pull --ff-only` im Klon dieses Branches
 MD

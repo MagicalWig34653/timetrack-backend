@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Update a running Swarm stack to the newest published image (or roll it back), and keep this script current.
 #
-# Update flow: find the newest `sha-<commit>` tag on GHCR, write it into .env (TIMETRACK_IMAGE, backup .env.bak), run
+# Update flow: find the newest `sha-<commit>` tag on GHCR, write it into the env file .env (TIMETRACK_IMAGE, backup .env.bak), run
 # the migration job with the new image, then roll the backend and check /ready. A missing `<stack>_migrate` service
 # (for example removed by hand) is recreated from the stack file instead of aborting. Every abort is reported loudly
 # (step, line, command, exit code); the script never ends silently. Details: docs/DEPLOYMENT.md, docs/UPDATE.md.
 # Language: code and comments are English, all output for the operator is German.
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.5.0"
+SCRIPT_VERSION="2.7.0"
 SCRIPT_PATH="${BASH_SOURCE[0]}"
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 
 STACK=timetrack
+STACK_SET=0            # 1 when --stack was given (else TIMETRACK_STACK from the env file, written by setup.sh)
 ENV_FILE=""
 STACK_FILE=""
 OVERRIDES=()           # extra Compose files merged after the stack file (--stack-override, STACK_OVERRIDE_FILES)
@@ -47,7 +48,7 @@ Modi (Standard: Update auf das neueste Image):
   --self-update     dieses Skript vom deploy-Branch holen (zeigt Unterschiede, fragt nach, sichert update.sh.prev)
   --version         Skriptversion anzeigen
 Optionen:
-  --env-file FILE   Stack-Variablen (Standard: ./.env, sonst die Datei neben dem Skript)
+  --env-file FILE   Stack-Variablen (Standard: .env im Wurzelordner des Klons bzw. neben dem Skript; die ältere stack.env wird noch gelesen)
   --stack-file FILE Stack-Datei für Driftprüfung und Wiederherstellung (Standard: stack.yaml neben dem Skript)
   --stack-override FILE  zusätzliche Compose-Datei (Overlay) hinter der Stack-Datei, wiederholbar (auch STACK_OVERRIDE_FILES, durch Leerzeichen getrennt)
   --tag TAG         diesen Tag verwenden (z. B. sha-6c074f7 oder 0.1.0) statt des neuesten sha-Tags
@@ -71,7 +72,7 @@ while [ $# -gt 0 ]; do
     --stack-file) STACK_FILE="${2:?Wert für --stack-file fehlt}"; shift 2 ;;
     --stack-override) OVERRIDES+=("${2:?Wert für --stack-override fehlt}"); shift 2 ;;
     --tag) TAG="${2:?Wert für --tag fehlt}"; shift 2 ;;
-    --stack) STACK="${2:?Wert für --stack fehlt}"; shift 2 ;;
+    --stack) STACK="${2:?Wert für --stack fehlt}"; STACK_SET=1; shift 2 ;;
     --script-url) SCRIPT_URL="${2:?Wert für --script-url fehlt}"; shift 2 ;;
     --script-ref) SCRIPT_REF="${2:?Wert für --script-ref fehlt}"; shift 2 ;;
     --status) MODE=status; shift ;;
@@ -174,9 +175,15 @@ curlb() { curl --connect-timeout 10 --max-time 30 "$@"; }
 
 # ---- env file and image names ------------------------------------------------------------------------------------------
 if [ -z "$ENV_FILE" ]; then
-  if [ -f ./.env ]; then ENV_FILE=./.env
-  elif [ -f "$SCRIPT_DIR/.env" ]; then ENV_FILE="$SCRIPT_DIR/.env"
-  else die "Keine .env gefunden (weder ./.env noch neben dem Skript). Mit --env-file angeben."; fi
+  # Same places as setup.sh/settings.sh (lib.sh: find_env_file); update.sh stays one self-contained file (--self-update).
+  _d="$SCRIPT_DIR"; _cands=""
+  case "$_d" in
+    */deploy/swarm) _r="$(cd "$_d/../.." && pwd)"; if [ -f "$_r/Package.swift" ]; then _cands="$_d/stack.env"; else _cands="$_r/.env"; fi ;;
+    *) _cands="$_d/.env" ;;
+  esac
+  for _c in $_cands "$_d/stack.env" "$_d/.env" ./.env ./stack.env; do [ -f "$_c" ] && { ENV_FILE="$_c"; break; }; done
+  [ -n "$ENV_FILE" ] || die "Keine .env gefunden (weder im Wurzelordner noch neben dem Skript). Zuerst setup.sh ausführen oder mit --env-file angeben."
+  case "$ENV_FILE" in */stack.env) [ "$ENV_FILE" = "$_d/stack.env" ] && [ -n "${_r:-}" ] && [ -f "${_r:-/nonexistent}/Package.swift" ] || warn "Die Datei $ENV_FILE ist ein älterer Name: setup.sh zieht sie nach .env um (vorhandene Secrets bleiben)." ;; esac
 fi
 [ -f "$ENV_FILE" ] || die "Env-Datei nicht gefunden: $ENV_FILE"
 env_get() { sed -n "s/^$2=//p" "$1" | tail -n 1 | tr -d "\"'" || true; }
@@ -204,6 +211,10 @@ esac
 IMAGE_BASE="${CURRENT_IMAGE%:*}"
 case "$IMAGE_BASE" in */*) ;; *) die "Image-Name nicht lesbar: $CURRENT_IMAGE" ;; esac
 REPO="${IMAGE_BASE#*/}"
+if [ "$STACK_SET" = 0 ]; then
+  _env_stack="$(env_get "$ENV_FILE" TIMETRACK_STACK)"
+  [ -z "$_env_stack" ] || { [[ "$_env_stack" =~ ^[a-z][a-z0-9_-]*$ ]] || die "Ungültiger Stack-Name in $ENV_FILE: $_env_stack"; STACK="$_env_stack"; }
+fi
 BACKEND="${STACK}_backend"
 MIGRATE_SERVICE="${STACK}_migrate"
 PINNED="${STACK}_backend-pinned"   # optional second service (PINNED_NODE); follows the backend image
@@ -569,7 +580,7 @@ check_stack_drift() {
       (if $placement then "Konfigurationsdrift: Platzierung (Constraints/Präferenzen) des Backends weicht ab." else empty end),
       (if $pinneddrift then "Konfigurationsdrift: Platzierung oder Replikazahl von backend-pinned weicht ab, oder der Dienst fehlt." else empty end),
       (if ($nets|length)>0 then "Konfigurationsdrift: Netzwerkzuordnungen weichen ab: " + ($nets|names) else empty end),
-      (if ($missing|length)>0 then "Fehlende Swarm-Secrets: " + ($missing|names) + ". Vor dem Deploy create-secrets.sh --add-only ausführen; bei eigenen Secret-Namen die Zuordnung prüfen." else empty end),
+      (if ($missing|length)>0 then "Fehlende Swarm-Secrets: " + ($missing|names) + ". Vor dem Deploy setup.sh ausführen (legt fehlende Secrets an); bei eigenen Secret-Namen die Zuordnung in stack.env prüfen." else empty end),
       (if ($missing|length)>0 then 11 elif ($env|length)>0 or ($secrets|length)>0 or $replicas or $placement or $pinneddrift or ($nets|length)>0 then 10 else 0 end)
     ' >"$DRIFT_DIR/result" 2>/dev/null || rc=12
     if [ "$rc" = 0 ]; then
@@ -589,7 +600,7 @@ check_stack_drift() {
 # Shared by the drift reconciliation and the missing migration-service restore. Preserve the exact image digest.
 deploy_current_stack() {
   local run_image replicas
-  [ "$MISSING_SECRETS" = 0 ] || die "Secrets fehlen: zuerst create-secrets.sh --add-only ausführen."
+  [ "$MISSING_SECRETS" = 0 ] || die "Secrets fehlen: zuerst setup.sh ausführen (legt fehlende Secrets an)."
   run_image="$(svc_field "$BACKEND" '{{.Spec.TaskTemplate.ContainerSpec.Image}}')"
   replicas="$(svc_field "$BACKEND" '{{.Spec.Mode.Replicated.Replicas}}')"
   [ -n "$run_image" ] && [[ "$replicas" =~ ^[0-9]+$ ]] || die "Laufendes Image oder Replikazahl nicht sicher lesbar."
@@ -600,7 +611,7 @@ deploy_current_stack() {
   # shellcheck disable=SC1090
   ( set +u; set -a; . "$ENV_FILE"; set +a; export TIMETRACK_IMAGE="$run_image" BACKEND_REPLICAS="$replicas"
     dkl stack deploy --with-registry-auth --resolve-image never -c "$STACK_FILE" ${STACK_C_ARGS[@]+"${STACK_C_ARGS[@]}"} -c "$DRIFT_DIR/preserve.json" "$STACK" ) >/dev/null 2>&1 \
-    || die "docker stack deploy ist fehlgeschlagen (Details zum Schutz von Zugangsdaten unterdrückt). Secrets mit create-secrets.sh --add-only prüfen; Pflichtvariablen, Overlays und Zeitüberschreitung prüfen."
+    || die "docker stack deploy ist fehlgeschlagen (Details zum Schutz von Zugangsdaten unterdrückt). Secrets mit settings.sh show prüfen; Pflichtvariablen, Overlays und Zeitüberschreitung prüfen."
   watch_rollout
   watch_pinned
 }
@@ -883,7 +894,7 @@ do_update() {
   fi
 
   check_stack_drift
-  [ "$MISSING_SECRETS" = 0 ] || die "Secrets fehlen: zuerst create-secrets.sh --add-only ausführen."
+  [ "$MISSING_SECRETS" = 0 ] || die "Secrets fehlen: zuerst setup.sh ausführen (legt fehlende Secrets an)."
   if [ "$DRIFT" = 1 ] && [ "$APPLY_DRIFT" = 0 ]; then
     die "Konfigurationsdrift erkannt. Stack und Overlays prüfen, dann mit --apply-stack-drift erneut starten (Stack-Deploy kann alle Dienste ändern)."
   fi

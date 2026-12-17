@@ -8,7 +8,7 @@ Timetrack kennt zwei getrennte Wege. Beide sind **optional**; ohne sie funktioni
 
 | Weg | Für wen | Dienst | Was du brauchst |
 | --- | --- | --- | --- |
-| **Web-Push** | PWA im Browser oder auf dem Homescreen | Push-Dienst des Browsers (FCM, Mozilla, Apple, WNS) | `VAPID_SUBJECT` und den VAPID-Schlüssel (legen `init-secrets.sh` bzw. `create-secrets.sh` an) |
+| **Web-Push** | PWA im Browser oder auf dem Homescreen | Push-Dienst des Browsers (FCM, Mozilla, Apple, WNS) | `VAPID_SUBJECT` und den VAPID-Schlüssel (legen `init-secrets.sh` bzw. `setup.sh` an) |
 | **APNs** | iPhone, iPad, Mac (native Apps) | Apple Push Notification service | `.p8`-Schlüssel aus dem Apple-Developer-Konto, Key-ID, Team-ID, Bundle-ID |
 
 Der Text der Mitteilung ist bewusst allgemein („Timer läuft noch“, „Öffne Timetrack für Details.“). Zeiten, Orte, Notizen oder Namen stehen nie auf dem Sperrbildschirm; die App lädt die Details selbst.
@@ -16,7 +16,7 @@ Der Text der Mitteilung ist bewusst allgemein („Timer läuft noch“, „Öffn
 ## Teil 1: Web-Push (PWA)
 
 1. **Kontakt festlegen.** In `.env` `VAPID_SUBJECT` setzen, zum Beispiel `mailto:admin@example.org` oder `https://timetrack.example.org`. Ohne gültigen Wert bleibt Push aus (Warnung im Log).
-2. **Schlüssel.** Der VAPID-Schlüssel entsteht beim Anlegen der Secrets (`init-secrets.sh` bei Compose, `create-secrets.sh` bei Swarm). Du setzt ihn nicht von Hand. Sichere ihn im Passwortmanager: Geht er verloren, müssen alle Geräte neu abonnieren.
+2. **Schlüssel.** Der VAPID-Schlüssel entsteht beim Anlegen der Secrets (`init-secrets.sh` bei Compose, `setup.sh` bei Swarm). Du setzt ihn nicht von Hand. Sichere ihn im Passwortmanager: Geht er verloren, müssen alle Geräte neu abonnieren.
 3. **Stack neu starten** (Compose: `docker compose up -d`, Swarm: `update.sh`).
 4. **Prüfen.** Angemeldet `GET /api/v1/push/config` aufrufen: `available` muss `true` sein.
 5. **Im Browser abonnieren.** In der Web-App unter *Einstellungen › Benachrichtigungen* Push einschalten und die Browserabfrage bestätigen. Auf iPhone und iPad funktioniert das nur, wenn die Web-App zuvor zum Homescreen hinzugefügt wurde.
@@ -47,13 +47,13 @@ Der Server braucht vier Werte: `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_IDS` 
 
    ```bash
    cd deploy/swarm
-   ./create-secrets.sh --dry-run --apns-private-key-file /pfad/AuthKey_ABCDE12345.p8
-   ./create-secrets.sh --apns-private-key-file /pfad/AuthKey_ABCDE12345.p8
+   ./setup.sh --reconfigure --dry-run   # APNs-Block beantworten, .p8-Pfad angeben
+   ./settings.sh secret-rotate apns --value-file /pfad/AuthKey_ABCDE12345.p8
    ```
 
    Das Skript prüft ohne Ausgabe, dass die Datei ein unverschlüsselter EC-P-256-Schlüssel im PEM-Format ist, übergibt ihn nur über stdin und überschreibt nie ein vorhandenes Secret. Danach die Datei aus dem Arbeitsverzeichnis löschen.
 2. `stack.yaml` bleibt unverändert: `APNS_*` und das Secret `tt_apns_private_key` sind schon durchgereicht; die Werte stehen in der `.env`.
-3. In `.env` eintragen:
+3. In `.env` eintragen (`./settings.sh set APNS_KEY_ID=… …` prüft die Werte):
 
    ```
    APNS_KEY_ID=ABCDE12345

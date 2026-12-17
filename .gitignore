@@ -17,3 +17,6 @@ core
 
 # Todolino: Server-URL ist privat
 .todolino.json
+
+# Swarm: local stack configuration (names of secrets, no values) and the migrated legacy file
+deploy/swarm/stack.env
