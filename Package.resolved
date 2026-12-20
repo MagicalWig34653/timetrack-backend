@@ -1,5 +1,5 @@
 {
-  "originHash" : "e39d11528c0d86a7731c77534e1179ea1b3278ad44d83118d33d89f8bc708a23",
+  "originHash" : "c9ca8986aa5bb1673b41e5ecaa23a61d584da76464feac2ce38b349b5a8044df",
   "pins" : [
     {
       "identity" : "argon2swift",
@@ -186,8 +186,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/brokenhandsio/swift-cbor.git",
       "state" : {
-        "revision" : "bf0addcfeb59d5e49c519ca6c6bbabb8f47a1b92",
-        "version" : "1.0.0-rc.1"
+        "revision" : "33167886eacbcf9b0d89777ac21cb45f08f058fd",
+        "version" : "1.0.0-rc-3"
       }
     },
     {
