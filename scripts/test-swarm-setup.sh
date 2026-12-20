@@ -17,13 +17,13 @@ DEFAULT_IMAGE="ghcr.io/magicalwig34653/timetrack-backend:latest"
 IMAGE="$DEFAULT_IMAGE"; KEEP=0
 for a in "$@"; do case "$a" in --keep) KEEP=1 ;; *) IMAGE="$a" ;; esac; done
 ROOT="$(mktemp -d)"; RUN="ttsetup$$"; DIND="$RUN-dind"; PORT_API=""; FAILS=0; N=0
-cleanup() { [ "$KEEP" = 1 ] && { echo "kept: container $DIND, files $ROOT"; return; }; DOCKER_HOST="" docker rm -f "$DIND" >/dev/null 2>&1; rm -rf "$ROOT"; }
+cleanup() { [ "$KEEP" = 1 ] && { echo "kept: container $DIND, files $ROOT"; return; }; DOCKER_HOST="" docker rm -fv "$DIND" >/dev/null 2>&1; rm -rf "$ROOT"; }
 trap cleanup EXIT
 ok() { N=$((N + 1)); if [ "$2" = 0 ]; then echo "ok $N - $1"; else echo "NOT OK $N - $1"; FAILS=$((FAILS + 1)); fi; }
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 
 start_swarm() { # publishes the Docker API on a random loopback port and the stack port 18080 (the default) on the host
-  unset DOCKER_HOST; docker rm -f "$DIND" >/dev/null 2>&1 # a second scenario starts from a fresh Swarm
+  unset DOCKER_HOST; docker rm -fv "$DIND" >/dev/null 2>&1 # a second scenario starts from a fresh Swarm
   PORT_API="$(free_port)"
   docker run -d --privileged --name "$DIND" -e DOCKER_TLS_CERTDIR= -p "127.0.0.1:${PORT_API}:2375" -p 127.0.0.1:18080:18080 docker:29-dind >/dev/null || return 1
   for _ in $(seq 1 60); do DOCKER_HOST="tcp://127.0.0.1:${PORT_API}" docker info >/dev/null 2>&1 && break; sleep 1; done
@@ -176,7 +176,7 @@ docker service inspect timetrack_backend --format '{{json .Spec.TaskTemplate.Con
 [ "$(docker secret ls -q | wc -l | tr -d ' ')" = 6 ]; ok "still exactly six secrets after the re-run" $?
 (cd "$W" && ./setup.sh --dry-run --non-interactive --yes) >"$ROOT/dry1.out" 2>&1; rc=$?
 [ "$rc" = 0 ] && ! grep -q 'wird angelegt' "$ROOT/dry1.out" && ! grep -q 'Datenbank-Passwort fehlt' "$ROOT/dry1.out"; ok "dry run on the existing stack shows the real plan, asks for nothing ($rc)" $?
-docker rm -f "$DIND" >/dev/null 2>&1; unset DOCKER_HOST
+docker rm -fv "$DIND" >/dev/null 2>&1; unset DOCKER_HOST
 
 echo "# scenario 2: migration of an old install, step by step as docs/DEPLOYMENT.md describes it"
 start_swarm; ok "second Swarm is up" $?

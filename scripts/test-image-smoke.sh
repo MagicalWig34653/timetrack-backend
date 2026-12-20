@@ -24,7 +24,7 @@ SECRETS="$(mktemp -d "${SMOKE_TMP:-$HOME/.cache}/timetrack-smoke.XXXXXX")"
 PASS=0; FAILED=0; RESULTS=()
 check() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then PASS=$((PASS + 1)); RESULTS+=("PASS  $what"); else FAILED=$((FAILED + 1)); RESULTS+=("FAIL  $what"); fi; }
 cleanup() {
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  docker rm -fv "$NAME" >/dev/null 2>&1 || true
   tt_mysql_q "DROP DATABASE IF EXISTS \`$DB\`" >/dev/null 2>&1 || true
   if [ -n "$SECRETS" ] && [ -d "$SECRETS" ]; then rm -rf "$SECRETS"; fi
 }

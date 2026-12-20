@@ -20,14 +20,14 @@ LOG="$(mktemp -t timetrack-blackhole.XXXXXX)"
 
 log() { printf '[pool-blackhole] %s\n' "$*" >&2; }
 cleanup() {
-  docker rm -f "$NAME-swift" "$NAME-db" >/dev/null 2>&1 || true
+  docker rm -fv "$NAME-swift" "$NAME-db" >/dev/null 2>&1 || true
   docker network rm "$NAME" >/dev/null 2>&1 || true
   if [ "${KEEP_BUILD_VOLUME:-0}" != 1 ]; then docker volume rm "$NAME-build" >/dev/null 2>&1 || true; fi
   rm -f "$LOG"
 }
 trap cleanup EXIT
 
-docker rm -f "$NAME-swift" "$NAME-db" >/dev/null 2>&1 || true
+docker rm -fv "$NAME-swift" "$NAME-db" >/dev/null 2>&1 || true
 docker network rm "$NAME" >/dev/null 2>&1 || true
 docker network create "$NAME" >/dev/null
 log "MariaDB container $NAME-db ($DB_IMAGE)"

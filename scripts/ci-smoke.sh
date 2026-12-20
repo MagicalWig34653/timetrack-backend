@@ -9,7 +9,7 @@ IMAGE="${1:?usage: scripts/ci-smoke.sh IMAGE [HOST_PORT]}"
 PORT="${2:-18199}"
 NAME="timetrack-ci-smoke-$$"
 
-cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; }
+cleanup() { docker rm -fv "$NAME" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 docker run -d --name "$NAME" -p "127.0.0.1:${PORT}:8080" \
