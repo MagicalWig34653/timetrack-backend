@@ -38,3 +38,8 @@ Diese Datei hält nur kurze Einträge (Datum, Entscheidung, Grund), die keinen e
 
 - **Entscheidung:** Rote Dependabot-PRs werden auf ihrem Branch repariert und gemergt. In `scripts/licenses/` liegt je gepinnter BoringSSL-Revision genau eine Datei; zieht ein Pin um, wird die alte Datei nach Textvergleich durch die neue Revision ersetzt.
 - **Grund:** `scripts/third-party-notices.sh` bricht bei unbekannter Revision absichtlich ab (Image-Build rot); eine nicht mehr gepinnte Revision liest niemand, sie bleibt in der Git-Historie.
+
+## 20.12.2026: GitHub Pages zählt nicht als Live-System für Dependency-Merges
+
+- **Entscheidung:** PRs, die `site/` ändern, dürfen nach grüner CI gemergt werden, obwohl `pages.yml` dabei die Doku-Website neu veröffentlicht. Server ändern sich durch einen Merge nicht: `docker.yml` legt nur ein Image in GHCR ab, ausgerollt wird von Hand mit `update.sh`. Vorprerelease-Sprünge (hier `swift-cbor` 1.0.0-rc.1 auf rc-3) werden wie Major geprüft.
+- **Grund:** Die Website ist statische Doku und wird bei jedem Doku-Commit ohnehin neu gebaut (Karte C6683BB2).
