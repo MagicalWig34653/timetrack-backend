@@ -44,7 +44,7 @@ Das Backend und die PWA müssen zueinander passen (Vertragsversion). Das Image e
 
 ## 2. Repository-Dateien auf den Server bringen
 
-Sie brauchen den Ordner `deploy/swarm/` (`stack.yaml`, `setup.sh`, `settings.sh`, `update.sh`, `lib.sh`). Am einfachsten der `deploy`-Branch (unten) oder dieser Ordner per scp/rsync auf den Manager-Knoten. **Es gibt keine Datei, die Sie von Hand ausfüllen müssen:** `setup.sh` fragt alles ab und schreibt `.env` (Modus 600, keine Passwörter darin). Die Datei liegt im Wurzelordner des Klons (neben `.env.example`), nicht unter `deploy/swarm/`; ein Klon des Branches `deploy` bleibt dadurch sauber (`.env` steht dort in `.gitignore`).
+Sie brauchen den Ordner `deploy/swarm/` (`stack.yaml`, `setup.sh`, `settings.sh`, `update.sh`, `lib.sh`, `lock.sh`). Am einfachsten der `deploy`-Branch (unten) oder dieser Ordner per scp/rsync auf den Manager-Knoten. **Es gibt keine Datei, die Sie von Hand ausfüllen müssen:** `setup.sh` fragt alles ab und schreibt `.env` (Modus 600, keine Passwörter darin). Die Datei liegt im Wurzelordner des Klons (neben `.env.example`), nicht unter `deploy/swarm/`; ein Klon des Branches `deploy` bleibt dadurch sauber (`.env` steht dort in `.gitignore`).
 
 ```sh
 cd ~/timetrack-deploy/deploy/swarm
@@ -78,9 +78,10 @@ Für einen Manager, auf dem schon ein Stack läuft und das Verzeichnis von Hand 
 |---|---|
 | `deploy/swarm/stack.yaml` | offizielle Stack-Datei (heißt **`stack.yaml`**, nicht `timetrack-stack.yml`) |
 | `deploy/swarm/update.sh` | Update-Skript (Version 2.x) |
-| `deploy/swarm/setup.sh`, `settings.sh`, `lib.sh` | Einrichtung (übernimmt auch eine alte `.env` und die `tt_*`-Secrets), Einstellungen und Secret-Rotation |
+| `deploy/swarm/setup.sh`, `settings.sh`, `lib.sh`, `lock.sh` | Einrichtung (übernimmt auch eine alte `.env` und die `tt_*`-Secrets), Einstellungen und Secret-Rotation |
 | `.env.example` (im Wurzelordner des Klons; im Quell-Repository `deploy/swarm/stack.env.example`) | Referenz aller Variablen, nur die Startwerte sind aktiv (keine Datei zum Ausfüllen) |
 | `.gitignore` (Klon) | hält `.env`, `.env.bak*` und `.env.legacy` aus Git heraus |
+| `scripts/backup.sh`, `scripts/restore.sh` | Sicherung und Wiederherstellung ([Betrieb](BETRIEB.md), Abschnitte 2 und 3) |
 | `deploy/swarm/override.example.yaml` | Vorlage für ein Overlay mit lokalen Ergänzungen |
 | `deploy/swarm/migrate-dir.sh` | lesender Vergleich alter Dateien mit dem Branch (ändert nichts) |
 | `docs/`, `README.md`, `LICENSE` | Betriebsdokumentation |
@@ -438,7 +439,7 @@ docker stack deploy --with-registry-auth --resolve-image never -c stack.yaml tim
 docker service ps timetrack_migrate                                                      # Complete abwarten
 ```
 
-**`update.sh` hängt oder bricht ab (Fehlersuche beim Update).** Das Skript begrenzt jeden Abschnitt (Migration 300 s, Rollout 600 s, jeder einzelne `docker`/`curl`-Aufruf 60 s bzw. 30 s; über `MIGRATE_TIMEOUT` und `ROLLOUT_TIMEOUT` in Sekunden anpassbar) und zeigt bei Fehlschlag `docker service ps --no-trunc`, die letzten Logzeilen und Rückfallbefehle. Ein zweiter Lauf wird durch eine Sperre (`$TMPDIR` oder `/tmp`, `timetrack-update-<Stack>.lock`) verhindert, weil jeder Lauf den Migrationsjob **neu startet** (`service update --force`): Der Dienst `timetrack_migrate` erscheint im Log also nach jedem Skriptlauf erneut, auch wenn „No new migrations.“ gemeldet wird; Swarm startet einen fertigen Job nicht von selbst neu (`replicated-job`, `restart_policy: none`). Diagnose auf dem Manager:
+**`update.sh` hängt oder bricht ab (Fehlersuche beim Update).** Das Skript begrenzt jeden Abschnitt (Migration 300 s, Rollout 600 s, jeder einzelne `docker`/`curl`-Aufruf 60 s bzw. 30 s; über `MIGRATE_TIMEOUT` und `ROLLOUT_TIMEOUT` in Sekunden anpassbar) und zeigt bei Fehlschlag `docker service ps --no-trunc`, die letzten Logzeilen und Rückfallbefehle. Ein zweiter Lauf, auch von einem anderen Manager, wird durch die Deploy-Sperre (Swarm-Config `<Stack>_deployment-lock`, [Betrieb](BETRIEB.md#deploy-sperre)) verhindert, weil jeder Lauf den Migrationsjob **neu startet** (`service update --force`): Der Dienst `timetrack_migrate` erscheint im Log also nach jedem Skriptlauf erneut, auch wenn „No new migrations.“ gemeldet wird; Swarm startet einen fertigen Job nicht von selbst neu (`replicated-job`, `restart_policy: none`). Diagnose auf dem Manager:
 
 ```sh
 docker service ps timetrack_migrate --no-trunc          # Complete? oder Running trotz fertigem Log
@@ -449,7 +450,7 @@ docker service ps timetrack_backend --no-trunc          # Tasks "Starting"/"Unhe
 docker service logs --tail 100 timetrack_backend        # /ready 503, Pool-Zeitüberschreitungen
 ```
 
-Abbrechen: `Strg+C` beendet nur das Skript (es zeigt dann die Hinweise); Swarm führt Job und Rolling Update weiter. Ein laufendes Rolling Update stoppt oder macht man rückgängig mit `docker service rollback timetrack_backend`; die alte Image-Zeile steht in `.env.bak`. Zeigt `timetrack_migrate` dauerhaft `Running`, obwohl das Log „No new migrations.“ meldet, hängt der Prozess beim Beenden: `docker service rm timetrack_migrate` ist unkritisch (der Job hält keine Daten; die Migration ist durch), danach `docker stack deploy` mit der aktuellen `.env` legt ihn neu an, oder das Backend mit `update.sh --skip-migrate --tag <Tag> --yes` ausrollen, nachdem `/ready` des laufenden Backends bzw. das Migrationslog die aktuelle Schemaversion bestätigt. Schlägt das Rollout fehl, obwohl die Migration lief, liegt es fast immer an `/ready` (Datenbank nicht erreichbar, Pool-Zeitüberschreitungen im Backend-Log).
+Abbrechen: `Strg+C` beendet nur das Skript (es zeigt dann die Hinweise); Swarm führt Job und Rolling Update weiter. Läuft die Migration dabei noch, bleibt die Deploy-Sperre stehen, bis sie beendet ist und freigegeben wurde. Ein laufendes Rolling Update stoppt oder macht man rückgängig mit `docker service rollback timetrack_backend`; die alte Image-Zeile steht in `.env.bak`. Zeigt `timetrack_migrate` dauerhaft `Running`, obwohl das Log „No new migrations.“ meldet, hängt der Prozess beim Beenden: `docker service rm timetrack_migrate` ist unkritisch (der Job hält keine Daten; die Migration ist durch), danach `docker stack deploy` mit der aktuellen `.env` legt ihn neu an, oder das Backend mit `update.sh --skip-migrate --tag <Tag> --yes` ausrollen, nachdem `/ready` des laufenden Backends bzw. das Migrationslog die aktuelle Schemaversion bestätigt. Schlägt das Rollout fehl, obwohl die Migration lief, liegt es fast immer an `/ready` (Datenbank nicht erreichbar, Pool-Zeitüberschreitungen im Backend-Log).
 
 PWA aktualisieren: Die PWA ist Teil des Images, ein Update ist ein neues Image-Tag. In GitHub baut der Docker-Workflow die PWA aus dem Repository `timetrack-pwa` (Referenz: Repository-Variable `PWA_REF`, Standard `main`); für eine neue PWA-Version den Workflow neu starten (Push auf `main`, Tag `v*` oder manuell) und das neue Tag wie ein Backend-Update ausrollen (Abschnitt oben). Browser und Service Worker holen die neue Version beim nächsten Besuch.
 

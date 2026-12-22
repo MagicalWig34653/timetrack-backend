@@ -342,6 +342,8 @@ fi
 if [ "$YES" = 0 ] && interactive; then confirm "Anlegen und ausrollen?" y || die "abgebrochen"; fi
 
 # ---------------------------------------------------------------- Step 6: write env file, create secrets
+STACK="$TIMETRACK_STACK"
+take_deploy_lock setup.sh
 step "Env-Datei schreiben und Secrets anlegen"
 if [ ! -f "$ENV_FILE" ]; then
   if [ -n "$LEGACY_FILE" ]; then cp "$LEGACY_FILE" "$ENV_FILE"; chmod 600 "$ENV_FILE"
@@ -396,7 +398,6 @@ fi
 if [ "$NO_DEPLOY" = 1 ]; then
   echo; say "Ohne Deploy beendet (--no-deploy). Ausrollen: settings.sh apply (laufender Stack) bzw. dieses Skript ohne --no-deploy."; exit 0
 fi
-STACK="$TIMETRACK_STACK"
 step "Ausrollen: Migration, dann Backend"
 rollout_stack "$ENV_FILE" "$STACK_FILE" "$STACK"
 if [ "$ACTION_db" = replace ] && [ -n "$OLD_DB_NAME" ]; then
