@@ -35,6 +35,21 @@ args="$*"
 exists() { [ "$(cat "$ST/migrate_exists")" = 1 ]; }
 nosvc() { echo "Error response from daemon: No such service: $1" >&2; exit 1; }
 [ "$1" = info ] && { [ -f "$ST/info_fail" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }; echo "active true"; exit 0; }
+if [ "$1 $2" = "config create" ]; then
+  name="${*: -2:1}"; mkdir -p "$ST/configs"
+  [ -f "$ST/configs/$name" ] && { echo "Error response from daemon: config $name already exists" >&2; exit 1; }
+  cat >/dev/null; tool=""; host=""; user=""; pid=""; tag=""; token=""
+  for a in "$@"; do case "$a" in
+    timetrack.lock.tool=*) tool="${a#*=}" ;; timetrack.lock.host=*) host="${a#*=}" ;; timetrack.lock.user=*) user="${a#*=}" ;;
+    timetrack.lock.pid=*) pid="${a#*=}" ;; timetrack.lock.tag=*) tag="${a#*=}" ;; timetrack.lock.token=*) token="${a#*=}" ;; esac; done
+  echo "cfg-$name|$(date +%s)|$tool|$host|$user|$pid|$tag|$token" > "$ST/configs/$name"; exit 0
+fi
+if [ "$1 $2" = "config inspect" ]; then f="$ST/configs/${*: -1}"; [ -f "$f" ] && { cat "$f"; exit 0; }; echo "no such config" >&2; exit 1; fi
+if [ "$1 $2" = "config rm" ]; then rm -f "$ST/configs/${3#cfg-}"; exit 0; fi
+if [ "$1" = inspect ]; then
+  n=0; while IFS='|' read -r id node state err; do n=$((n + 1)); case " $* " in *" $id "*) echo "$n $(echo "${state%% *}" | tr '[:upper:]' '[:lower:]') $id" ;; esac; done < "$ST/tasks"
+  exit 0
+fi
 if [ "$1 $2" = "stack config" ]; then
   [ -f "$ST/config_fail" ] && { echo 'sensitive-render-error' >&2; exit 1; }
   if [ -f "$ST/real_rendered" ]; then cat "$ST/real_rendered"; exit 0; fi
@@ -80,6 +95,7 @@ if [ "$1 $2" = "service ps" ]; then
   if [ "$name" = timetrack_migrate ]; then
     exists || nosvc "$name"
     case "$args" in
+      *"--format {{.ID}}") cut -d'|' -f1 "$ST/tasks" ;;
       *"-q"*) cat "$ST/tasks" 2>/dev/null | cut -d'|' -f1 ;;
       *"{{.ID}}|"*) cat "$ST/tasks" 2>/dev/null | cut -d'|' -f1,2,3,4 ;;
       *"--format"*) cat "$ST/tasks" 2>/dev/null | tail -n 1 | cut -d'|' -f3,4 ;;
@@ -263,14 +279,35 @@ new_case rollback_none 1
 run_case --rollback --yes
 check "rollback without .env.bak: exit 1, message" "$([ "$RC" = 1 ] && has 'Keine Sicherung' && echo 0 || echo 1)" "$OUT"
 
-# 14. Lock: a live lock blocks, a stale one is removed.
+# 14. Deployment lock: a Swarm config, one deploy at a time across all managers (deploy/swarm/lock.sh).
+LOCKFILE=timetrack_deployment-lock
+foreign_lock() { # created-epoch host pid
+  mkdir -p "$ST/configs"; echo "cfg-$LOCKFILE|$1|setup.sh|$2|root|$3|-|foreign" > "$ST/configs/$LOCKFILE"; }
+locked() { [ -f "$ST/configs/$LOCKFILE" ]; }
 new_case lock 1
-mkdir -p "$D/tmp/timetrack-update-timetrack.lock"; echo $$ > "$D/tmp/timetrack-update-timetrack.lock/pid"
 run_case --yes --tag "$NEW_TAG"
-check "live lock: exit 1, message" "$([ "$RC" = 1 ] && has 'anderer update.sh-Lauf' && echo 0 || echo 1)" "$OUT"
-echo 999999 > "$D/tmp/timetrack-update-timetrack.lock/pid"
+check "lock: taken for the update and released afterwards" "$([ "$RC" = 0 ] && logged "timetrack.lock.tool=update.sh" && ! locked && echo 0 || echo 1)" "$OUT"
+new_case lock_busy 1; foreign_lock "$(date +%s)" other-manager 4242
 run_case --yes --tag "$NEW_TAG"
-check "stale lock: removed, update runs" "$([ "$RC" = 0 ] && has 'Veraltete Sperre' && echo 0 || echo 1)" "$OUT"
+check "lock of another manager: exit 1, holder named, nothing changed" "$([ "$RC" = 1 ] && has "Deploy-Sperre $LOCKFILE" && has 'other-manager' && locked && ! logged 'service update' && [ "$(env_image "$D/app/.env")" = "$OLD_IMAGE" ] && echo 0 || echo 1)" "$OUT"
+run_case --rollback --tag "$NEW_TAG" --yes
+check "lock of another manager: rollback refuses too" "$([ "$RC" = 1 ] && locked && ! logged 'service update' && echo 0 || echo 1)" "$OUT"
+new_case lock_orphan 1; foreign_lock 1000000000 other-manager 4242
+run_case --yes --tag "$NEW_TAG"
+check "orphaned lock with --yes: not released" "$([ "$RC" = 1 ] && has 'verwaist' && locked && ! logged 'config rm' && echo 0 || echo 1)" "$OUT"
+OUT="$(cd "$D/app" && printf 'freigeben\nj\n' | PATH="$ROOT/bin:$PATH" ST="$ST" TMPDIR="$D/tmp" UPDATE_SELF_CHECK=0 MIGRATE_TIMEOUT=4 bash ./update.sh --tag "$NEW_TAG" 2>&1)"; RC=$?
+check "orphaned lock, confirmed by typing 'freigeben': released, update runs" "$([ "$RC" = 0 ] && logged "config rm cfg-$LOCKFILE" && ! locked && [ "$(env_image "$D/app/.env")" = "$NEW_IMAGE" ] && echo 0 || echo 1)" "$OUT"
+new_case lock_hang 1 hang
+run_case --yes --tag "$NEW_TAG"
+check "unfinished migration keeps the lock" "$([ "$RC" = 1 ] && has 'bleibt bestehen' && locked && echo 0 || echo 1)" "$OUT"
+run_case --force --yes --tag "$NEW_TAG"
+check "next run while that migration runs: refused, no second job start" "$([ "$RC" = 1 ] && has 'Die Migration läuft' && [ "$(grep -c 'update.*timetrack_migrate' "$ST/log")" = 1 ] && echo 0 || echo 1)" "$OUT"
+new_case lock_fail 1 fail
+run_case --yes --tag "$NEW_TAG"
+check "failed migration releases the lock" "$([ "$RC" = 1 ] && ! locked && echo 0 || echo 1)" "$OUT"
+# --self-update fetches update.sh alone, so it carries the lock functions itself: the copy must not drift.
+block() { sed -n '/^# BEGIN lock.sh$/,/^# END lock.sh$/p' "$1"; }
+check "update.sh carries lock.sh unchanged" "$([ -n "$(block "$SRC/lock.sh")" ] && [ "$(block "$SRC/lock.sh")" = "$(block "$SRC/update.sh")" ] && echo 0 || echo 1)"
 
 # 15. Self update from a file:// "deploy branch".
 new_case selfupd 1

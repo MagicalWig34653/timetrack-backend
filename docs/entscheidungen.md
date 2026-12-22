@@ -43,3 +43,9 @@ Diese Datei hält nur kurze Einträge (Datum, Entscheidung, Grund), die keinen e
 
 - **Entscheidung:** PRs, die `site/` ändern, dürfen nach grüner CI gemergt werden, obwohl `pages.yml` dabei die Doku-Website neu veröffentlicht. Server ändern sich durch einen Merge nicht: `docker.yml` legt nur ein Image in GHCR ab, ausgerollt wird von Hand mit `update.sh`. Vorprerelease-Sprünge (hier `swift-cbor` 1.0.0-rc.1 auf rc-3) werden wie Major geprüft.
 - **Grund:** Die Website ist statische Doku und wird bei jedem Doku-Commit ohnehin neu gebaut (Karte C6683BB2).
+
+## 22.12.2026: Deploy-Vorlage, zweiter Teil (Karte F5146803)
+
+- **Entscheidung:** Übernommen aus Todolino: `lock.sh` (clusterweite Sperre als Swarm-Config, Labels `timetrack.lock.*`; `setup.sh`, `settings.sh`, `update.sh`; ersetzt die lokale `/tmp`-Sperre von `update.sh`), aus `secrets.sh` nur die Eingabe eines eingefügten Schlüssels am Stück (`read_apns_key`), aus `db-common.sh` nur `MARIADB_ROOT_PASSWORD_FILE` und `MYSQL_PWD`. `backup.sh`/`restore.sh` liegen jetzt auch im Branch `deploy`. `update.sh` trägt eine wortgleiche Kopie von `lock.sh` (Regel vom 06.12.: `--self-update` holt nur diese Datei), ein Test vergleicht beide.
+- **Nicht übernommen, weil schon vorhanden:** `backup-db.sh`/`restore-db.sh` (`scripts/backup.sh`/`restore.sh` mit Manifest und Prüfsummen), `swarm-deploy.sh` (`update.sh` und `lib.sh` rollen selbst aus), `healthcheck.sh` (das Image hat `curl`, `/ready` steht in `stack.yaml`), `placement.sh` (Platzierungs-Slots in `stack.yaml`, Prüfung in `update.sh`), Overlays `stack.{mail,push,pinned,s3}.yaml` (alles über `.env` in einer Datei, ENV-STACK), `changes.sh` (06.12.).
+- **Grund:** Keine zweite Lösung für etwas, das Timetrack bereits kann.

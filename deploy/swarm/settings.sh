@@ -153,6 +153,7 @@ cmd_rotate() {
       [ -n "$value" ] || die "der neue Wert ist leer" ;;
   esac
 
+  take_deploy_lock settings.sh
   old="$(kind_name "$ENV_FILE" "$kind")"
   stamp="$(date -u +%Y%m%d%H%M%S)"
   new="$(kind_default_name "$kind")_${stamp}"
@@ -201,6 +202,6 @@ case "$CMD" in
   set) cmd_set "$@" ;;
   unset) cmd_unset "$@" ;;
   secret-rotate) cmd_rotate "$@" ;;
-  apply) apply_stack ;;
+  apply) need docker; take_deploy_lock settings.sh; apply_stack ;;
   *) echo "unbekannter Befehl: $CMD (show, set, unset, secret-rotate, apply)" >&2; exit 64 ;;
 esac

@@ -22,7 +22,7 @@ usage() {
 Usage: scripts/backup.sh --out DIR [options]
   --driver mariadb|sqlite   default: $DATABASE_DRIVER
   --sqlite-path FILE        SQLite database file (online backup via the SQLite backup API)
-  --db-container NAME       run mariadb-dump inside this container (reads MARIADB_ROOT_PASSWORD there)
+  --db-container NAME       run mariadb-dump inside this container (reads MARIADB_ROOT_PASSWORD[_FILE] there)
   --db-name NAME            MariaDB database name (default: $DB_NAME or timetrack)
   --local-files DIR         local file storage root (storage rule "local"); tar'ed if given
   --allow-inconsistent      do not fail if a stored local file row has no file in the archive

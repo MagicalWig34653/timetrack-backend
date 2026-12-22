@@ -20,6 +20,16 @@ case "$1 $2" in
   "info --format")
     case "$args" in *LocalNodeState*ControlAvailable*) echo "active/true" ;; *LocalNodeState*) echo active ;; *ControlAvailable*) echo true ;; esac
     exit 0 ;;
+  "config create")
+    name="${*: -2:1}"; mkdir -p "$ST/configs"
+    [ -f "$ST/configs/$name" ] && { echo "Error response from daemon: config $name already exists" >&2; exit 1; }
+    cat >/dev/null; tool=""; host=""; user=""; pid=""; tag=""; token=""
+    for a in "$@"; do case "$a" in
+      timetrack.lock.tool=*) tool="${a#*=}" ;; timetrack.lock.host=*) host="${a#*=}" ;; timetrack.lock.user=*) user="${a#*=}" ;;
+      timetrack.lock.pid=*) pid="${a#*=}" ;; timetrack.lock.tag=*) tag="${a#*=}" ;; timetrack.lock.token=*) token="${a#*=}" ;; esac; done
+    echo "cfg-$name|$(date +%s)|$tool|$host|$user|$pid|$tag|$token" > "$ST/configs/$name"; echo "cfg-$name"; exit 0 ;;
+  "config inspect") f="$ST/configs/${*: -1}"; [ -f "$f" ] && { cat "$f"; exit 0; }; echo "Error: no such config" >&2; exit 1 ;;
+  "config rm") rm -f "$ST/configs/${3#cfg-}"; exit 0 ;;
   "secret inspect") [ -f "$ST/secrets/$3" ] && exit 0; echo "Error: no such secret: $3" >&2; exit 1 ;;
   "secret create")
     [ -f "$ST/secrets/$3" ] && { echo "Error: secret $3 already exists" >&2; exit 1; }
@@ -57,6 +67,7 @@ case "$1 $2" in
     exit 0 ;;
   "service ps")
     sv="${3##*_}"
+    case "$args" in *"--format {{.ID}}") [ -f "$ST/image" ] && echo mig-task; exit 0 ;; esac
     case "$args" in
       *" -q"*) echo "task-$sv-$(cat "$ST/tasks/$sv" 2>/dev/null || echo 1)"; exit 0 ;;
     esac
@@ -79,6 +90,10 @@ case "$1 $2" in
   "service update") sv="${*: -1}"; sv="${sv##*_}"; mkdir -p "$ST/tasks"; echo $(( $(cat "$ST/tasks/$sv" 2>/dev/null || echo 0) + 1 )) > "$ST/tasks/$sv"; exit 0 ;;
   "service ls") echo "x 1/1"; exit 0 ;;
 esac
+if [ "$1" = inspect ]; then
+  state="$(cat "$ST/migrate_state" 2>/dev/null || echo complete)"
+  echo "100 $state mig-task"; exit 0
+fi
 echo "stub docker: unhandled: $*" >&2; exit 1
 STUB
 chmod +x "$ROOT/bin/docker"
@@ -399,4 +414,64 @@ vars="$(grep -o '\${[A-Z][A-Z0-9_]*' "$SRC/stack.yaml" | sed 's/^\${//' | sort -
 missing=""; for v in $vars; do grep -q "\`$v\`" "$SRC/../../docs/DEPLOYMENT.md" || missing="$missing $v"; done
 [ -z "$missing" ]; ok "every stack variable is classified in the inventory (missing:${missing:- none})" $?
 
+
+# ---- deployment lock (deploy/swarm/lock.sh): one deploy at a time across all managers ----------------------------------------
+LOCKNAME=timetrack_deployment-lock
+foreign_lock() { mkdir -p "$ST/configs"; echo "cfg-$LOCKNAME|$(date +%s)|update.sh|other-manager|root|4242|sha-1111111|foreign" > "$ST/configs/$LOCKNAME"; }
+new_case lk1; base_answers; run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+[ "$rc" = 0 ] && grep -q "docker config create .*timetrack.lock.tool=setup.sh.* $LOCKNAME -" "$ST/log" && [ ! -f "$ST/configs/$LOCKNAME" ]
+ok "setup.sh takes the deployment lock and releases it ($rc)" $?
+foreign_lock; : > "$ST/deploys.log"
+(cd "$W" && ./settings.sh --env-file "$W/.env" apply) >"$ROOT/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && [ ! -s "$ST/deploys.log" ] && has "$ROOT/out" "Deploy-Sperre $LOCKNAME" && has "$ROOT/out" "other-manager" && [ -f "$ST/configs/$LOCKNAME" ]
+ok "settings.sh apply refuses while another manager holds the lock ($rc)" $?
+cp "$W/.env" "$ROOT/lk1.env"; before="$(ls "$ST/secrets")"
+(cd "$W" && ./settings.sh --env-file "$W/.env" secret-rotate smtp --value-file <(printf 'Neu-Pw')) >"$ROOT/out" 2>&1; rc=$?
+[ "$rc" != 0 ] && [ "$(ls "$ST/secrets")" = "$before" ] && cmp -s "$W/.env" "$ROOT/lk1.env" && has "$ROOT/out" "Deploy-Sperre"
+ok "settings.sh secret-rotate with a held lock creates and changes nothing ($rc)" $?
+new_case lk2; base_answers; foreign_lock
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+[ "$rc" != 0 ] && [ -z "$(ls "$ST/secrets")" ] && [ ! -f "$W/.env" ] && has "$ROOT/out" "Deploy-Sperre"
+ok "setup.sh with a held lock writes and creates nothing ($rc)" $?
+new_case lk3; base_answers; : > "$ST/migrate_fail"; echo failed > "$ST/migrate_state"
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+[ "$rc" != 0 ] && [ ! -f "$ST/configs/$LOCKNAME" ]; ok "a failed migration (task ended) releases the lock ($rc)" $?
+new_case lk4; base_answers; : > "$ST/migrate_fail"; echo running > "$ST/migrate_state"
+run_setup --answers-file "$A" --env-file "$W/.env"; rc=$?
+[ "$rc" != 0 ] && [ -f "$ST/configs/$LOCKNAME" ] && has "$ROOT/out" "bleibt bestehen"; ok "an unfinished migration keeps the lock ($rc)" $?
+
+# ---- pasted APNs key: hidden as one block (template secrets.sh: read_pem_input) ---------------------------------------------
+cat > "$ROOT/ptyblock.py" <<'PY'
+import os, pty, select, signal, sys, time
+cwd, mode, value = sys.argv[1:4]
+pid, fd = pty.fork()
+if pid == 0:
+    os.chdir(cwd); os.execv("./settings.sh", ["./settings.sh", "--env-file", ".env", "secret-rotate", "apns", "--no-apply"])
+buf = b""; sent = False; done = False; deadline = time.time() + 90
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.3)
+    if r:
+        try: d = os.read(fd, 4096)
+        except OSError: done = True; break
+        if not d: done = True; break
+        buf += d
+    if not sent and b"einf" in buf:
+        time.sleep(0.5)
+        if mode == "nonewline": os.write(fd, open(value).read().rstrip("\n").encode())
+        else: os.write(fd, (value + "\n").encode())
+        sent = True
+if not done: os.kill(pid, signal.SIGKILL)
+_, st = os.waitpid(pid, 0)
+sys.stdout.write(buf.decode("utf-8", "replace")); sys.exit(os.waitstatus_to_exitcode(st) if done else 99)
+PY
+[ -f "$ROOT/apns.p8" ] || openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$ROOT/apns.p8" 2>/dev/null
+rotated_apns() { local an; an="$(sed -n 's/^SECRET_APNS_KEY_NAME=//p' "$W/.env")"; [[ "$an" =~ _[0-9]{14}$ ]] && [ "$(cat "$ST/secrets/$an")" = "$(cat "$ROOT/apns.p8")" ]; }
+new_case pem1; base_answers; run_setup --answers-file "$A" --env-file "$W/.env" >/dev/null
+python3 "$ROOT/ptyblock.py" "$W" nonewline "$ROOT/apns.p8" >"$ROOT/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && rotated_apns; ok "a pasted key without a final line break is accepted ($rc)" $?
+body="$(sed -n 2p "$ROOT/apns.p8")"
+! grep -qF -- "${body:0:20}" "$ROOT/out"; ok "nothing of the pasted key body shows on the terminal" $?
+new_case pem2; base_answers; run_setup --answers-file "$A" --env-file "$W/.env" >/dev/null
+python3 "$ROOT/ptyblock.py" "$W" path "$ROOT/apns.p8" >"$ROOT/out" 2>&1; rc=$?
+[ "$rc" = 0 ] && rotated_apns; ok "a typed file path still works ($rc)" $?
 echo; echo "$((N - FAILS))/$N passed"; [ "$FAILS" = 0 ]

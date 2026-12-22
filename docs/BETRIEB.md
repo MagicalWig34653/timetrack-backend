@@ -37,6 +37,10 @@ verschlüsselt (z. B. `age` oder `gpg`, Wahl des Betreibers) und mit Zugriffsrec
 
 ## 2. Backup
 
+`scripts/backup.sh`, `scripts/restore.sh` und `scripts/lib/backup-common.sh` liegen auch im Branch `deploy`, also im Klon auf dem
+Manager (Aufruf aus dem Wurzelordner des Klons). Im Container-Modus (`--db-container`) liest das Skript das Root-Passwort im
+Container aus `MARIADB_ROOT_PASSWORD_FILE`, sonst aus `MARIADB_ROOT_PASSWORD`; es steht nie in den Argumenten.
+
 ```sh
 # SQLite (Online-Backup über die SQLite-Backup-API, Backend darf laufen)
 scripts/backup.sh --driver sqlite --sqlite-path /pfad/timetrack.sqlite --local-files /pfad/files --out /backups
@@ -178,6 +182,19 @@ Tasks ebenfalls ungesund und neu gestartet (Neustartschleife mit Obergrenze, kom
 Rollback des Images ist ohne Datenverlust möglich, **Rollback des Schemas nicht** (es gibt keinen automatisierten Migrationsrückweg im Betrieb): dafür
 Restore aus dem Backup vor Schritt 2. Während Schritt 2→3 läuft das alte Backend kurz gegen das neue Schema; das ist nur sicher, wenn Migrationen
 abwärtskompatibel (additiv) sind. Das ist **keine geprüfte Zusage** des Projekts; bei zerstörenden Migrationen das Backend vorher auf 0 skalieren.
+
+### Deploy-Sperre
+
+`setup.sh`, `settings.sh` (`apply`, `secret-rotate`) und `update.sh` (Update, Rollback) laufen nie gleichzeitig, auch nicht von
+verschiedenen Managern: Vor der ersten Änderung legt das Skript die Swarm-Config `<Stack>_deployment-lock` an
+(`deploy/swarm/lock.sh`). Ein zweiter Lauf nennt Halter (Skript, Rechner, Benutzer, PID), Zeitpunkt und Zustand und ändert nichts.
+
+- Am Ende eines Laufs wird die Sperre entfernt. Ausnahme: Läuft die Migration noch (Abbruch, Zeitüberschreitung), bleibt sie.
+- **Verwaist** (Prozess beendet bzw. älter als 15 min bei anderem Rechner, keine Migration, kein Rollout): `update.sh` ohne `--yes`
+  bietet die Freigabe an (Wort `freigeben` eintippen). `setup.sh` und `settings.sh` nennen nur den Befehl.
+- **Letzte Migration fehlgeschlagen** bei bestehender Sperre: Migration prüfen (`docker service ps --no-trunc timetrack_migrate`,
+  `docker service logs timetrack_migrate`), Schema bewerten, erst dann `docker config rm timetrack_deployment-lock`.
+- Ansehen: `docker config inspect --pretty timetrack_deployment-lock`.
 
 ### 5.3 Konfiguration der Vorlage
 
