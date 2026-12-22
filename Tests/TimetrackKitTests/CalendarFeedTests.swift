@@ -196,7 +196,8 @@ extension AuthTests {
             let otherText = try await fetchFeed(app, otherFeed.token).body.string.replacingOccurrences(of: "\r\n ", with: "")
             XCTAssertTrue(otherText.contains("SUMMARY:Urlaub (genehmigt)")); XCTAssertTrue(otherText.contains("SUMMARY:Plan: Büro"))
             XCTAssertTrue(otherText.contains("SUMMARY:Bravo Betriebsfest"))
-            XCTAssertFalse(otherText.contains(compact(start)))
+            // By event lines again: today + 10 can be a public holiday (01.01. on 22.12.).
+            XCTAssertFalse(otherText.contains("DTSTART;VALUE=DATE:\(compact(start))\r\nDTEND;VALUE=DATE:\(compact(end.addingDays(1)))\r\nSUMMARY:Urlaub"))
             // The token of one account never yields another account's data: swapping a character is a plain 404.
             var forged = Array(feed.token); forged[5] = forged[5] == "a" ? "b" : "a"
             try await fetchFeed(app, String(forged), status: .notFound)
