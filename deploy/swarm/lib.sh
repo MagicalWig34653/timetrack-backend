@@ -41,22 +41,71 @@ find_env_file() { # script_dir
 # Temporary files (a pasted APNs key) live in one private directory that is removed on exit.
 TT_TMP=""
 tt_tmpfile() { [ -n "$TT_TMP" ] || TT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/tt-deploy.XXXXXX")"; mktemp "$TT_TMP/key.XXXXXX"; }
-tt_cleanup() { [ -z "$TT_TMP" ] || rm -rf "$TT_TMP"; }
+tt_cleanup() {
+  if [ "${LOCK_HELD:-0}" = 1 ]; then lock_finish || true; fi
+  [ -z "$TT_TMP" ] || rm -rf "$TT_TMP"
+}
+
+# ---------------------------------------------------------------- deployment lock (shared with update.sh)
+# shellcheck source=lock.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lock.sh"
+# take_deploy_lock TOOL: one deploy at a time across all managers; tt_cleanup releases it. Expects STACK.
+take_deploy_lock() {
+  if ! lock_acquire "$1" ""; then
+    if lock_read; then lock_report >&2; else die "Die Deploy-Sperre $(lock_name) ließ sich nicht anlegen: ${LOCK_ERR}"; fi
+    exit 1
+  fi
+  LOCK_HELD=1
+}
+
+# ---------------------------------------------------------------- APNs key input
 # shellcheck disable=SC2034 # KEY_FILE is read by setup.sh and settings.sh
-# Reads the APNs key: the path of the .p8 file OR the pasted content (hidden input). KEY_FILE = a file that holds the key.
+# Reads the APNs key: the path of the .p8 file OR the pasted content. KEY_FILE = a file that holds the key.
+# The terminal echo stays off for the WHOLE input (not just during one "read -s"), else lines that arrive between two reads
+# show up in clear text. The pasted key ends with its -----END ...----- line (also without a final line break), a line END or
+# one Ctrl-D. Read character by character (-icanon): line-wise a last line without break would hang.
+# The EXIT trap restores the terminal; INT/TERM only exit, because an interrupted "read -n" writes its own state back first.
 read_apns_key() {
-  local first f
+  local c line="" text="" path="" tty=0 saved="" old_exit f
+  if [ -t 0 ]; then
+    tty=1
+    saved="$(stty -g 2>/dev/null)" || saved=""
+    old_exit="$(trap -p EXIT)"
+    eval "set -- $old_exit"   # $3 = the current EXIT command, it still runs after the terminal is restored
+    # shellcheck disable=SC2064 # evaluated now on purpose: state and old command are fixed in the trap
+    trap "stty '$saved' 2>/dev/null; ${3-}" EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+    [ -z "$saved" ] || stty -echo -icanon min 1 time 0 2>/dev/null
+  fi
+  # The prompt is printed only after the echo is off: whoever pastes right away sees nothing.
   printf 'APNs-Schlüssel (.p8): Pfad der Datei ODER den Inhalt einfügen (Eingabe wird nicht angezeigt): '
-  IFS= read -rs first || die "Eingabe abgebrochen"; echo
-  case "$first" in
-    *"-----BEGIN"*)
-      f="$(tt_tmpfile)"; printf '%s\n' "$first" > "$f"
-      while :; do
-        case "$first" in *"-----END"*) break ;; esac
-        IFS= read -rs first || die "Eingabe abgebrochen"; printf '%s\n' "$first" >> "$f"
-      done
-      echo; KEY_FILE="$f" ;;
-    *) KEY_FILE="$first" ;;
+  while IFS= read -r -n 1 -d '' c; do
+    if [ "$c" = $'\n' ]; then
+      line="${line%$'\r'}"
+      if [ -z "$text" ]; then case "$line" in *-----BEGIN*) ;; *) path="$line"; line=""; break ;; esac; fi
+      if [ "$line" = END ]; then line=""; break; fi
+      text+="$line"$'\n'
+      case "$line" in *-----END*-----) line=""; break ;; esac
+      line=""
+    elif [ "$tty" = 1 ] && [ "$c" = $'\004' ]; then break
+    else
+      line+="$c"
+      if [ "$tty" = 1 ]; then case "$line" in *"-----END "*"KEY-----") break ;; esac; fi
+    fi
+  done
+  echo
+  [ -z "$line" ] || text+="${line%$'\r'}"$'\n'
+  if [ "$tty" = 1 ]; then
+    # Line breaks left in the input buffer must not answer the next prompt.
+    while IFS= read -r -n 1 -d '' -t 1 c; do :; done
+    [ -z "$saved" ] || stty "$saved" 2>/dev/null
+    trap - INT TERM HUP EXIT
+    [ -z "$old_exit" ] || eval "$old_exit"
+  fi
+  case "$text" in
+    *-----BEGIN*) f="$(tt_tmpfile)"; printf '%s' "$text" > "$f"; KEY_FILE="$f" ;;
+    *) [ -n "$path$text" ] || die "Eingabe abgebrochen"; KEY_FILE="${path:-${text%$'\n'}}" ;;
   esac
 }
 

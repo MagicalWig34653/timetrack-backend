@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # Shared helpers for scripts/backup.sh, scripts/restore.sh and scripts/test-restore.sh.
 # Sourced, never executed. Secrets are never printed and never written into backup artifacts:
-#  - MariaDB container mode reads the root password inside the container (MARIADB_ROOT_PASSWORD);
+#  - MariaDB container mode reads the root password inside the container (MARIADB_ROOT_PASSWORD_FILE, else
+#    MARIADB_ROOT_PASSWORD) and hands it to the client through MYSQL_PWD (not via argv);
 #  - MariaDB host mode takes DB_PASSWORD / DB_PASSWORD_FILE from the environment and hands it to the
 #    client only through the MYSQL_PWD variable of the child process (not via argv).
 
@@ -41,7 +42,12 @@ tt_db_init_host_password() {
 tt_db_client() {
   local tool="$1"; shift
   if [ -n "$TT_DB_CONTAINER" ]; then
-    docker exec -i "$TT_DB_CONTAINER" sh -c 'tool="$1"; shift; exec "$tool" -uroot -p"$MARIADB_ROOT_PASSWORD" --default-character-set=utf8mb4 "$@"' sh "$tool" "$@"
+    # shellcheck disable=SC2016  # expanded by the shell inside the container
+    docker exec -i "$TT_DB_CONTAINER" sh -eu -c '
+      if [ -n "${MARIADB_ROOT_PASSWORD_FILE:-}" ]; then MYSQL_PWD=$(cat "$MARIADB_ROOT_PASSWORD_FILE")
+      else MYSQL_PWD=${MARIADB_ROOT_PASSWORD:?Missing root credentials}; fi
+      export MYSQL_PWD
+      tool="$1"; shift; exec "$tool" -uroot --default-character-set=utf8mb4 "$@"' sh "$tool" "$@"
   else
     command -v "$tool" >/dev/null 2>&1 || tt_die "$tool not found on PATH (use --db-container or install the MariaDB client)"
     MYSQL_PWD="$TT_DB_PW" "$tool" -h "${DB_HOST:-127.0.0.1}" -P "${DB_PORT:-3306}" -u "${DB_USER:-timetrack}" --default-character-set=utf8mb4 "$@"

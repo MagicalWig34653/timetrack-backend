@@ -6,8 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 SRC="$(git rev-parse --verify main)"
 FILES=(
-  deploy/swarm/stack.yaml deploy/swarm/lib.sh deploy/swarm/setup.sh deploy/swarm/settings.sh deploy/swarm/update.sh
+  deploy/swarm/stack.yaml deploy/swarm/lib.sh deploy/swarm/setup.sh deploy/swarm/settings.sh deploy/swarm/update.sh deploy/swarm/lock.sh
   deploy/swarm/migrate-dir.sh deploy/swarm/override.example.yaml
+  scripts/backup.sh scripts/restore.sh scripts/lib/backup-common.sh
   docs/DEPLOYMENT.md docs/UPDATE.md docs/BETRIEB.md docs/installation LICENSE
 )
 TMP="$(mktemp -d)"; IDX="$(mktemp -u)"; trap 'rm -rf "$TMP" "$IDX" "$IDX.lock"' EXIT
@@ -29,7 +30,7 @@ GI
 cat > "$TMP/README.md" <<'MD'
 # Timetrack – Deploy
 
-Dieser Branch enthält nur Stack-Datei, Skripte und Betriebsdokumentation für Docker Swarm, keinen Quellcode.
+Dieser Branch enthält nur Stack-Datei, Betriebsskripte und Betriebsdokumentation für Docker Swarm, keinen Quellcode.
 Er wird automatisch aus `main` erzeugt (`scripts/sync-deploy-branch.sh`); Änderungen bitte dort vornehmen.
 
 - Anleitung: `docs/DEPLOYMENT.md`, Updates: `docs/UPDATE.md`
@@ -39,6 +40,7 @@ Er wird automatisch aus `main` erzeugt (`scripts/sync-deploy-branch.sh`); Änder
 - Einstellungen und Secret-Rotation: `deploy/swarm/settings.sh` (`show`, `set`, `secret-rotate`, `apply`)
 - Update: `deploy/swarm/update.sh` (`--status`, `--rollback`, `--dry-run`); neueste Fassung des Skripts: `deploy/swarm/update.sh --self-update`
   oder `git pull --ff-only` im Klon dieses Branches
+- Sicherung und Wiederherstellung: `scripts/backup.sh`, `scripts/restore.sh` (`docs/BETRIEB.md`, Abschnitte 2 und 3)
 MD
 GIT_INDEX_FILE="$IDX" git --work-tree="$TMP" add -A
 TREE="$(GIT_INDEX_FILE="$IDX" git --work-tree="$TMP" write-tree)"
