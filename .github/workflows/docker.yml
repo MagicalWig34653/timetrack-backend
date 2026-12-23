@@ -82,6 +82,11 @@ jobs:
       - name: Lower-case image name (registry names must be lower case)
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/timetrack-backend" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 250 # history for the change list (image-changes.sh looks at the newest 200 commits)
+      # deploy/swarm/update.sh shows the part between the running and the new revision before it asks (show_whats_new).
+      - name: Change list for the image label dev.timetrack.changes
+        run: echo "IMAGE_CHANGES=$(scripts/image-changes.sh --max 200 --label)" >> "$GITHUB_ENV"
       - name: Check out the PWA (built into the image)
         uses: actions/checkout@v7
         with:
@@ -121,6 +126,7 @@ jobs:
           labels: |
             org.opencontainers.image.licenses=AGPL-3.0-only
             dev.timetrack.pwa-revision=${{ steps.pwa.outputs.sha }}
+            dev.timetrack.changes=${{ env.IMAGE_CHANGES }}
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@v7

@@ -1,7 +1,7 @@
 # Konfigurationsreferenz
 
 - **Wofür:** Alle Umgebungsvariablen von Timetrack an einer Stelle: Pflicht oder optional, Standardwert, Bedeutung.
-- **Voraussetzungen:** keine; die Werte setzt du in `.env` (Compose) bzw. `.env` (Swarm).
+- **Voraussetzungen:** keine; die Werte setzt du in `.env` (Compose; beim Swarm schreibt `setup.sh` sie, änderbar mit `settings.sh set`).
 - **Dauer:** zum Nachschlagen.
 
 **Grundregel: leer ist ungesetzt.** Eine leere (oder nur aus Leerzeichen bestehende) Variable verhält sich exakt wie eine nicht gesetzte; sie löst nie einen Start- oder Parse-Fehler aus (`SMTP_PORT=""` gilt als `587`). Ausnahme: `DB_PASSWORD` darf bei MariaDB leer sein. Ebenso zählt der Inhalt `TIMETRACK_PLACEHOLDER_UNSET` (Platzhalter-Secret, siehe [Deployment](../DEPLOYMENT.md), Abschnitt 4) als nicht gesetzt. Deshalb reicht `stack.yaml` **alle** Variablen immer durch, und das Backend entscheidet selbst, was läuft (Entscheidungsmatrix unten).
@@ -50,7 +50,7 @@ Geheimnisse (Passwörter, Schlüssel, Client-Secrets) erscheinen dort nie.
 | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_PRIVATE_KEY`, `APNS_BUNDLE_IDS` | – | Optional: APNs-Push für die Apple-Apps (ADR-0030), alle vier nötig (siehe Matrix, `APNS_ENABLED`); Schlüssel als PEM-Text der `.p8`-Datei, im Container `APNS_PRIVATE_KEY_FILE`. Swarm und Compose: Variablen in `.env`, Schlüssel als Secret `tt_apns_private_key` ([Deployment-Anleitung](../DEPLOYMENT.md), Abschnitt 4). |
 | `VAPID_PRIVATE_KEY` | – | P-256-Schlüssel (32 Byte, Base64url) für Web Push. Im Container `VAPID_PRIVATE_KEY_FILE`. |
 
-`DB_PASSWORD`, `STORAGE_SECRET_KEY` und `VAPID_PRIVATE_KEY` erzeugen `init-secrets.sh` (Compose) und `create-secrets.sh` (Swarm); du setzt sie nicht von Hand.
+`DB_PASSWORD`, `STORAGE_SECRET_KEY` und `VAPID_PRIVATE_KEY` erzeugen `init-secrets.sh` (Compose) und `setup.sh` (Swarm; das Datenbank-Passwort gibst du dort direkt ein, die Schlüssel erzeugt das Skript); rotiert wird mit `settings.sh secret-rotate`.
 
 ## Datenbank
 
@@ -93,7 +93,7 @@ Geheimnisse (Passwörter, Schlüssel, Client-Secrets) erscheinen dort nie.
 
 ## E-Mail (optional, für E-Mail-Codes)
 
-Ohne `SMTP_HOST` ist E-Mail nicht verfügbar (Schalter `SMTP_ENABLED`, siehe Matrix). In den mitgelieferten Dateien stehen die Variablen leer in der `.env.example`.
+Ohne `SMTP_HOST` ist E-Mail nicht verfügbar (Schalter `SMTP_ENABLED`, siehe Matrix). In den mitgelieferten Dateien stehen die Variablen leer in der `stack.env.example` bzw. `.env.example`.
 
 | Variable | Standard | Bedeutung |
 | --- | --- | --- |

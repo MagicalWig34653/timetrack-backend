@@ -345,22 +345,25 @@ extension AuthTests {
                     for _ in chunk..<chunk + 100 { try await RateLimitEvent(key: "k", occurredAt: maintenanceNow.addingTimeInterval(-86_400)).create(on: tx) }
                 }
             }
-            // 1. Two runners started at the same moment: exactly one executes, the other skips without error.
-            async let a = first.tick(now: maintenanceNow), b = second.tick(now: maintenanceNow)
+            // 1. Two runners started at the same moment: exactly one executes, the other skips without error. Both keep the lease after
+            // the run (periodic hold), so a loser that only gets to acquire after the winner finished (saturated machine, validation
+            // 04.12.2026) is still blocked instead of running a second, empty pass.
+            async let a = first.tick(now: maintenanceNow, hold: 60), b = second.tick(now: maintenanceNow, hold: 60)
             let results = await [a, b]
             XCTAssertEqual(results.compactMap { $0 }.count, 1, "exactly one runner must hold the lease")
             try await self.eq(results.compactMap { $0 }.first?.counts["rate_limit_events"] ?? -1, stale)
             try await self.eq(try await RateLimitEvent.query(on: app.db).count(), 0)
 
-            // 2. While the lease is held (periodic hold) the other runner and the CLI path are told to skip.
-            let held = await first.tick(now: maintenanceNow, hold: 1_800)
+            // 2. After the hold expired: while the lease is held (periodic hold) the other runner and the CLI path are told to skip.
+            let start = maintenanceNow.addingTimeInterval(600)
+            let held = await first.tick(now: start, hold: 1_800)
             XCTAssertNotNil(held)
-            let blocked = await second.tick(now: maintenanceNow.addingTimeInterval(60))
+            let blocked = await second.tick(now: start.addingTimeInterval(60))
             XCTAssertNil(blocked)
             // 3. The lease expires: another runner takes over; a CLI-style run (no hold) releases it again at once.
-            let taken = await second.tick(now: maintenanceNow.addingTimeInterval(1_801))
+            let taken = await second.tick(now: start.addingTimeInterval(1_801))
             XCTAssertNotNil(taken)
-            let immediately = await first.tick(now: maintenanceNow.addingTimeInterval(1_802))
+            let immediately = await first.tick(now: start.addingTimeInterval(1_802))
             XCTAssertNotNil(immediately, "a released lease can be taken at once")
         }
     }

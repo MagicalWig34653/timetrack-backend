@@ -181,7 +181,10 @@ extension AuthTests {
             XCTAssertTrue(unfolded.contains("SUMMARY:2. Weihnachtstag"))
             // Only the owning account's data: no notes, nothing of the other account.
             XCTAssertFalse(unfolded.contains("alpha-private-note")); XCTAssertFalse(unfolded.contains("bravo-private-note"))
-            XCTAssertFalse(unfolded.contains("Bravo")); XCTAssertFalse(unfolded.contains(compact(berlinToday(offset: 20)) + "\r\n"))
+            // The other account's absence by its event lines, not by its bare date: a public holiday of the own feed may fall on the same
+            // day (today + 20 = 25.12. on 05.12., the test failed on that date).
+            let foreignAbsence = "DTSTART;VALUE=DATE:\(compact(berlinToday(offset: 20)))\r\nDTEND;VALUE=DATE:\(compact(berlinToday(offset: 21)))\r\nSUMMARY:Urlaub"
+            XCTAssertFalse(unfolded.contains("Bravo")); XCTAssertFalse(unfolded.contains(foreignAbsence))
             // Default content has neither plan nor tracked time.
             XCTAssertFalse(unfolded.contains("SUMMARY:Plan:")); XCTAssertFalse(unfolded.contains("SUMMARY:Erfasst:"))
             // Window: nothing older than 60 days or beyond 400 days.
@@ -193,7 +196,8 @@ extension AuthTests {
             let otherText = try await fetchFeed(app, otherFeed.token).body.string.replacingOccurrences(of: "\r\n ", with: "")
             XCTAssertTrue(otherText.contains("SUMMARY:Urlaub (genehmigt)")); XCTAssertTrue(otherText.contains("SUMMARY:Plan: Büro"))
             XCTAssertTrue(otherText.contains("SUMMARY:Bravo Betriebsfest"))
-            XCTAssertFalse(otherText.contains(compact(start)))
+            // By event lines again: today + 10 can be a public holiday (01.01. on 22.12.).
+            XCTAssertFalse(otherText.contains("DTSTART;VALUE=DATE:\(compact(start))\r\nDTEND;VALUE=DATE:\(compact(end.addingDays(1)))\r\nSUMMARY:Urlaub"))
             // The token of one account never yields another account's data: swapping a character is a plain 404.
             var forged = Array(feed.token); forged[5] = forged[5] == "a" ? "b" : "a"
             try await fetchFeed(app, String(forged), status: .notFound)

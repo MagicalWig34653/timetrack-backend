@@ -6,6 +6,9 @@ on:
     branches: [main]
     paths:
       - "deploy/swarm/**"
+      - "scripts/backup.sh"
+      - "scripts/restore.sh"
+      - "scripts/lib/backup-common.sh"
       - "docs/DEPLOYMENT.md"
       - "docs/UPDATE.md"
       - "docs/BETRIEB.md"

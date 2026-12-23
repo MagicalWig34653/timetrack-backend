@@ -1,5 +1,5 @@
 {
-  "originHash" : "563816f63ac6ed7cb95208062297511011844b7fa9deb8c0d124b3be1f8c1401",
+  "originHash" : "c9ca8986aa5bb1673b41e5ecaa23a61d584da76464feac2ce38b349b5a8044df",
   "pins" : [
     {
       "identity" : "argon2swift",
@@ -186,8 +186,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/brokenhandsio/swift-cbor.git",
       "state" : {
-        "revision" : "bf0addcfeb59d5e49c519ca6c6bbabb8f47a1b92",
-        "version" : "1.0.0-rc.1"
+        "revision" : "33167886eacbcf9b0d89777ac21cb45f08f058fd",
+        "version" : "1.0.0-rc-3"
       }
     },
     {
@@ -276,8 +276,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-nio.git",
       "state" : {
-        "revision" : "b003027fc38b649a43e9aad77c3d4e4a2c5b6997",
-        "version" : "2.105.2"
+        "revision" : "ba59188d8fe2b3ae302e70d8836c62a0d50fc38d",
+        "version" : "2.106.1"
       }
     },
     {
@@ -303,8 +303,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-nio-ssl.git",
       "state" : {
-        "revision" : "2a439aff650ba63077cf7bed86677c739f76d782",
-        "version" : "2.37.7"
+        "revision" : "9a4d939cb1e6870fcf16a0d447e243b0aaf9aa60",
+        "version" : "2.39.1"
       }
     },
     {

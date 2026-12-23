@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
 # Update a running Swarm stack to the newest published image (or roll it back), and keep this script current.
 #
-# Update flow: find the newest `sha-<commit>` tag on GHCR, write it into .env (TIMETRACK_IMAGE, backup .env.bak), run
+# Update flow: find the newest `sha-<commit>` tag on GHCR, write it into the env file .env (TIMETRACK_IMAGE, backup .env.bak), run
 # the migration job with the new image, then roll the backend and check /ready. A missing `<stack>_migrate` service
 # (for example removed by hand) is recreated from the stack file instead of aborting. Every abort is reported loudly
 # (step, line, command, exit code); the script never ends silently. Details: docs/DEPLOYMENT.md, docs/UPDATE.md.
 # Language: code and comments are English, all output for the operator is German.
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.4.0"
+SCRIPT_VERSION="2.8.0"
 SCRIPT_PATH="${BASH_SOURCE[0]}"
 SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
 
 STACK=timetrack
+STACK_SET=0            # 1 when --stack was given (else TIMETRACK_STACK from the env file, written by setup.sh)
 ENV_FILE=""
 STACK_FILE=""
 OVERRIDES=()           # extra Compose files merged after the stack file (--stack-override, STACK_OVERRIDE_FILES)
@@ -47,7 +48,7 @@ Modi (Standard: Update auf das neueste Image):
   --self-update     dieses Skript vom deploy-Branch holen (zeigt Unterschiede, fragt nach, sichert update.sh.prev)
   --version         Skriptversion anzeigen
 Optionen:
-  --env-file FILE   Stack-Variablen (Standard: ./.env, sonst die Datei neben dem Skript)
+  --env-file FILE   Stack-Variablen (Standard: .env im Wurzelordner des Klons bzw. neben dem Skript; die ältere stack.env wird noch gelesen)
   --stack-file FILE Stack-Datei für Driftprüfung und Wiederherstellung (Standard: stack.yaml neben dem Skript)
   --stack-override FILE  zusätzliche Compose-Datei (Overlay) hinter der Stack-Datei, wiederholbar (auch STACK_OVERRIDE_FILES, durch Leerzeichen getrennt)
   --tag TAG         diesen Tag verwenden (z. B. sha-6c074f7 oder 0.1.0) statt des neuesten sha-Tags
@@ -71,7 +72,7 @@ while [ $# -gt 0 ]; do
     --stack-file) STACK_FILE="${2:?Wert für --stack-file fehlt}"; shift 2 ;;
     --stack-override) OVERRIDES+=("${2:?Wert für --stack-override fehlt}"); shift 2 ;;
     --tag) TAG="${2:?Wert für --tag fehlt}"; shift 2 ;;
-    --stack) STACK="${2:?Wert für --stack fehlt}"; shift 2 ;;
+    --stack) STACK="${2:?Wert für --stack fehlt}"; STACK_SET=1; shift 2 ;;
     --script-url) SCRIPT_URL="${2:?Wert für --script-url fehlt}"; shift 2 ;;
     --script-ref) SCRIPT_REF="${2:?Wert für --script-ref fehlt}"; shift 2 ;;
     --status) MODE=status; shift ;;
@@ -107,7 +108,7 @@ PHASE="start"            # coarse phase for the hints
 REPORTED=0               # 1 once an error message was printed
 ERR_RC=0; ERR_LINE=0; ERR_CMD=""
 HISTORY=0                # 1 once a real run started (then the outcome is appended to the history file)
-LOCK_DIR=""
+LOCK_HELD=0
 OLD_IMAGE_FOR_HINT=""
 NEW_IMAGE=""; CURRENT_IMAGE=""
 trap 'ERR_RC=$?; ERR_LINE=$LINENO; ERR_CMD=$BASH_COMMAND' ERR
@@ -140,7 +141,7 @@ record_history() {
 on_exit() {
   local rc=$?
   trap - EXIT ERR INT TERM
-  [ -z "$LOCK_DIR" ] || rm -rf "$LOCK_DIR"
+  if [ "$LOCK_HELD" = 1 ]; then lock_finish || true; fi
   [ -z "$DRIFT_DIR" ] || rm -rf "$DRIFT_DIR"
   if [ "$rc" -ne 0 ] && [ "$REPORTED" = 0 ]; then
     {
@@ -174,9 +175,15 @@ curlb() { curl --connect-timeout 10 --max-time 30 "$@"; }
 
 # ---- env file and image names ------------------------------------------------------------------------------------------
 if [ -z "$ENV_FILE" ]; then
-  if [ -f ./.env ]; then ENV_FILE=./.env
-  elif [ -f "$SCRIPT_DIR/.env" ]; then ENV_FILE="$SCRIPT_DIR/.env"
-  else die "Keine .env gefunden (weder ./.env noch neben dem Skript). Mit --env-file angeben."; fi
+  # Same places as setup.sh/settings.sh (lib.sh: find_env_file); update.sh stays one self-contained file (--self-update).
+  _d="$SCRIPT_DIR"; _cands=""
+  case "$_d" in
+    */deploy/swarm) _r="$(cd "$_d/../.." && pwd)"; if [ -f "$_r/Package.swift" ]; then _cands="$_d/stack.env"; else _cands="$_r/.env"; fi ;;
+    *) _cands="$_d/.env" ;;
+  esac
+  for _c in $_cands "$_d/stack.env" "$_d/.env" ./.env ./stack.env; do [ -f "$_c" ] && { ENV_FILE="$_c"; break; }; done
+  [ -n "$ENV_FILE" ] || die "Keine .env gefunden (weder im Wurzelordner noch neben dem Skript). Zuerst setup.sh ausführen oder mit --env-file angeben."
+  case "$ENV_FILE" in */stack.env) [ "$ENV_FILE" = "$_d/stack.env" ] && [ -n "${_r:-}" ] && [ -f "${_r:-/nonexistent}/Package.swift" ] || warn "Die Datei $ENV_FILE ist ein älterer Name: setup.sh zieht sie nach .env um (vorhandene Secrets bleiben)." ;; esac
 fi
 [ -f "$ENV_FILE" ] || die "Env-Datei nicht gefunden: $ENV_FILE"
 env_get() { sed -n "s/^$2=//p" "$1" | tail -n 1 | tr -d "\"'" || true; }
@@ -204,6 +211,10 @@ esac
 IMAGE_BASE="${CURRENT_IMAGE%:*}"
 case "$IMAGE_BASE" in */*) ;; *) die "Image-Name nicht lesbar: $CURRENT_IMAGE" ;; esac
 REPO="${IMAGE_BASE#*/}"
+if [ "$STACK_SET" = 0 ]; then
+  _env_stack="$(env_get "$ENV_FILE" TIMETRACK_STACK)"
+  [ -z "$_env_stack" ] || { [[ "$_env_stack" =~ ^[a-z][a-z0-9_-]*$ ]] || die "Ungültiger Stack-Name in $ENV_FILE: $_env_stack"; STACK="$_env_stack"; }
+fi
 BACKEND="${STACK}_backend"
 MIGRATE_SERVICE="${STACK}_migrate"
 PINNED="${STACK}_backend-pinned"   # optional second service (PINNED_NODE); follows the backend image
@@ -239,9 +250,9 @@ digest_of() {
   curlb -fsSI -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" "https://ghcr.io/v2/${REPO}/manifests/$1" 2>/dev/null \
     | tr -d '\r' | awk 'tolower($1)=="docker-content-digest:" {print $2}'
 }
-# Prints the value of one image label of a tag (empty when missing).
-label_of() {
-  local name="$2" index manifest config
+# Prints the config blob (JSON with the labels) of a tag; fails when the tag or a registry call is missing.
+image_config_of() {
+  local index manifest config
   index="$(curlb -fsS -H "Authorization: Bearer $TOKEN" -H "Accept: $ACCEPT" "https://ghcr.io/v2/${REPO}/manifests/$1")" || return 1
   # An index lists platform manifests (plus attestations); a plain manifest has its own config.
   manifest="$(printf '%s' "$index" | tr -d '\n ' | grep -o '"digest":"sha256:[0-9a-f]*","size":[0-9]*,"platform":{"architecture":"\(amd64\|arm64\)"' | head -1 | grep -o 'sha256:[0-9a-f]*' || true)"
@@ -250,8 +261,11 @@ label_of() {
   fi
   config="$(printf '%s' "$index" | tr -d '\n ' | grep -o '"config":{[^}]*}' | grep -o 'sha256:[0-9a-f]*' | head -1 || true)"
   [ -n "$config" ] || return 1
-  curlb -fsSL -H "Authorization: Bearer $TOKEN" "https://ghcr.io/v2/${REPO}/blobs/${config}" \
-    | grep -o "\"${name}\":\"[0-9a-f]*\"" | head -1 | sed 's/.*:"\([0-9a-f]*\)"/\1/' || true
+  curlb -fsSL -H "Authorization: Bearer $TOKEN" "https://ghcr.io/v2/${REPO}/blobs/${config}"
+}
+# Prints the value of one hex image label of a tag (empty when missing).
+label_of() {
+  image_config_of "$1" | grep -o "\"$2\":\"[0-9a-f]*\"" | head -1 | sed 's/.*:"\([0-9a-f]*\)"/\1/' || true
 }
 revision_of() { label_of "$1" org.opencontainers.image.revision; }
 
@@ -292,6 +306,53 @@ find_newest_tag() {
 }
 
 # ---- self update (from the source-free deploy branch) --------------------------------------------------------------------
+# ---- what is new (template for the sibling projects: docs/UPDATE.md) -----------------------------------------------------
+# The CI puts the change list (scripts/image-changes.sh --label: gzip + base64) into the image label dev.timetrack.changes.
+# Pure text helpers: changes_from_config CONFIG_JSON prints the list (fails without one), print_changes LIST REVISION
+# prints the bullets of all commits after REVISION (newest first, at most CHANGES_SHOW_MAX).
+CHANGES_LABEL="${CHANGES_LABEL:-dev.timetrack.changes}"
+CHANGES_SHOW_MAX="${CHANGES_SHOW_MAX:-40}"
+changes_from_config() {
+  local value
+  value="$(printf '%s' "$1" | tr -d '\n ' | grep -o "\"${CHANGES_LABEL//./\\.}\":\"[A-Za-z0-9+/=]*\"" | head -n 1 | sed 's/.*:"\(.*\)"$/\1/' || true)"
+  [ -n "$value" ] || return 1
+  printf '%s' "$value" | base64 -d 2>/dev/null | gzip -dc 2>/dev/null | grep -q '^# ' || return 1
+  printf '%s' "$value" | base64 -d | gzip -dc
+}
+print_changes() {
+  printf '%s\n' "$1" | awk -v cur="$2" -v max="$CHANGES_SHOW_MAX" '
+    function hit(s) { return cur != "" && index(s, cur) == 1 }
+    /^## [0-9a-f]+ / { if (hit($2)) { found = 1; exit } sha = substr($2, 1, 7); next }
+    /^<!-- skip [0-9a-f]+ -->/ { if (hit($3)) { found = 1; exit } next }
+    /^- / { total++; if (total <= max) line[total] = "  " $0 " (" sha ")"; next }
+    END {
+      if (cur == "") print "  Laufende Revision unbekannt; hier die neuesten Einträge der Liste:"
+      else if (!found) print "  Laufende Revision " substr(cur, 1, 7) " steht nicht in der Liste (älter als die Liste); hier die neuesten Einträge:"
+      if (total == 0) { print "  - keine für Nutzer sichtbaren Änderungen (nur Tests, CI, Doku oder Merges)"; exit }
+      for (i = 1; i <= total && i <= max; i++) print line[i]
+      if (total > max) print "  - … und " (total - max) " weitere"
+    }'
+}
+# Shows the entries between the running and the new image before anything is asked or changed. The running image is the
+# live service image when docker can tell, else the one in .env; its commit comes from its revision label, else its
+# sha- tag. A missing list never stops the update.
+show_whats_new() {
+  local config list running="" from live
+  live="$(svc_field "$BACKEND" '{{.Spec.TaskTemplate.ContainerSpec.Image}}' 2>/dev/null | sed 's/@sha256:.*//' || true)"
+  from="${live:-$CURRENT_IMAGE}"; from="${from##*:}"
+  [ "$from" != "$TAG" ] || return 0
+  [ -n "${TOKEN:-}" ] || TOKEN="$(registry_token 2>/dev/null || true)"
+  config="$(image_config_of "$TAG" 2>/dev/null || true)"
+  if ! list="$(changes_from_config "$config")"; then
+    echo "Was ist neu: keine Änderungsliste im Image ${NEW_IMAGE} (das Update geht trotzdem weiter)."
+    return 0
+  fi
+  running="$(printf '%s' "$(image_config_of "$from" 2>/dev/null || true)" | grep -o '"org.opencontainers.image.revision":"[0-9a-f]*"' | head -1 | sed 's/.*:"\([0-9a-f]*\)"/\1/' || true)"
+  if [ -z "$running" ] && [[ "$from" =~ ^sha-[0-9a-f]{7,40}$ ]]; then running="${from#sha-}"; fi
+  echo "Was ist neu (${from} -> ${TAG}):"
+  print_changes "$list" "$running"
+}
+
 sha_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 script_url() {
   if [ -n "$SCRIPT_URL" ]; then printf '%s' "$SCRIPT_URL"
@@ -348,22 +409,166 @@ do_self_update() {
   good "update.sh wurde auf Version $(remote_version "$SCRIPT_PATH") aktualisiert (alte Version: ${SCRIPT_PATH}.prev). Bitte das Skript neu starten."
 }
 
-# ---- shared actions ----------------------------------------------------------------------------------------------------
-acquire_lock() {
-  # One run at a time: a second run would start the migration job again while the first one is still waiting.
-  local lock="${TMPDIR:-/tmp}/timetrack-update-${STACK}.lock" other
-  if ! mkdir "$lock" 2>/dev/null; then
-    other="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [ -n "$other" ] && ! kill -0 "$other" 2>/dev/null; then
-      warn "Veraltete Sperre von Prozess ${other} (läuft nicht mehr) wird entfernt."
-      rm -rf "$lock"; mkdir "$lock" || die "Sperre ${lock} konnte nicht angelegt werden."
+# ---- deployment lock: copy of lock.sh (--self-update fetches only this file) -------------------------------------------
+LOCK_DOCKER=dk
+# BEGIN lock.sh
+LOCK_ORPHAN_AFTER="${LOCK_ORPHAN_AFTER:-900}"   # seconds: a lock of another host counts as orphaned only when older
+LOCK_DOCKER="${LOCK_DOCKER:-docker}"
+
+lock_name() { printf '%s_deployment-lock' "$STACK"; }
+lock_host() { hostname 2>/dev/null || uname -n; }
+
+# lock_acquire TOOL TAG: creates the lock; sets LOCK_TOKEN. Fails (docker error in LOCK_ERR) when it exists.
+# shellcheck disable=SC2034  # LOCK_ERR is read by the calling script
+lock_acquire() {
+  local host user
+  host="$(lock_host)"; user="$(id -un 2>/dev/null || echo unknown)"
+  LOCK_TOKEN="$(date +%s)-$$-${RANDOM}${RANDOM}"
+  LOCK_ERR="$(printf 'deployment in progress: %s on %s by %s (pid %s, tag %s)\n' "$1" "$host" "$user" "$$" "${2:-}" \
+    | "$LOCK_DOCKER" config create --label "timetrack.lock.tool=$1" --label "timetrack.lock.host=$host" --label "timetrack.lock.user=$user" \
+      --label "timetrack.lock.pid=$$" --label "timetrack.lock.tag=${2:-}" --label "timetrack.lock.token=$LOCK_TOKEN" "$(lock_name)" - 2>&1 >/dev/null)"
+}
+
+# lock_read: sets LOCK_ID, LOCK_CREATED (epoch), LOCK_TOOL, LOCK_HOST, LOCK_USER, LOCK_PID, LOCK_TAG, LOCK_SEEN_TOKEN.
+# Fails when there is no lock.
+lock_read() {
+  local out l='{{index .Spec.Labels'
+  out="$("$LOCK_DOCKER" config inspect --format "{{.ID}}|{{.CreatedAt.Unix}}|$l \"timetrack.lock.tool\"}}|$l \"timetrack.lock.host\"}}|$l \"timetrack.lock.user\"}}|$l \"timetrack.lock.pid\"}}|$l \"timetrack.lock.tag\"}}|$l \"timetrack.lock.token\"}}" "$(lock_name)" 2>/dev/null)" || return 1
+  [ -n "$out" ] || return 1
+  out="${out//<no value>/}"   # a missing label prints "<no value>" in some docker versions
+  IFS='|' read -r LOCK_ID LOCK_CREATED LOCK_TOOL LOCK_HOST LOCK_USER LOCK_PID LOCK_TAG LOCK_SEEN_TOKEN <<EOF
+$out
+EOF
+}
+
+# lock_release_own: removes the lock only when it is the one this run created (same token).
+lock_release_own() {
+  lock_read || return 0
+  [ -n "${LOCK_TOKEN:-}" ] && [ "$LOCK_SEEN_TOKEN" = "$LOCK_TOKEN" ] || return 0
+  "$LOCK_DOCKER" config rm "$LOCK_ID" >/dev/null
+}
+
+# Newest task of <STACK>_migrate as "state id" (empty when there is none).
+lock_migration_state() {
+  local ids
+  ids="$("$LOCK_DOCKER" service ps "${STACK}_migrate" --no-trunc --format '{{.ID}}' 2>/dev/null)" || return 0
+  [ -n "$ids" ] || return 0
+  # shellcheck disable=SC2086  # one argument per task id
+  "$LOCK_DOCKER" inspect --format '{{.CreatedAt.Unix}} {{.Status.State}} {{.ID}}' $ids 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2,3 || true
+}
+
+# lock_finish: end of a run. The lock stays while a migration task has not ended: a second run would start it again.
+lock_finish() {
+  case "$(lock_migration_state)" in
+    "new "*|"allocated "*|"pending "*|"assigned "*|"accepted "*|"preparing "*|"ready "*|"starting "*|"running "*)
+      echo "Die Migration läuft noch oder ihr Zustand ist offen: die Deploy-Sperre $(lock_name) bleibt bestehen. Ansehen: docker service ps --no-trunc ${STACK}_migrate" >&2 ;;
+    *) lock_release_own || echo "Die Deploy-Sperre $(lock_name) ließ sich nicht entfernen. Von Hand: docker config rm $(lock_name)" >&2 ;;
+  esac
+}
+
+lock_time() { date -d "@$1" '+%d.%m.%Y %H:%M:%S %Z' 2>/dev/null || date -r "$1" '+%d.%m.%Y %H:%M:%S %Z'; }
+lock_age() { local m=$(( ($(date +%s) - $1) / 60 )); if [ "$m" -lt 120 ]; then printf '%d min' "$m"; else printf '%d h %d min' $((m / 60)) $((m % 60)); fi; }
+
+# lock_assess (after lock_read): sets LOCK_STATE to busy | orphan | migration_failed and LOCK_REASON (German).
+# Orphaned means: no migration task runs, no rollout of <STACK>_backend runs, and the holder is gone
+# (its process on this host has ended, or the lock of another or unknown host is older than LOCK_ORPHAN_AFTER).
+lock_assess() {
+  local mig state id ustate age
+  mig="$(lock_migration_state)"; state="${mig%% *}"; id="${mig#* }"
+  case "$state" in
+    new|allocated|pending|assigned|accepted|preparing|ready|starting|running)
+      LOCK_STATE=busy; LOCK_REASON="Die Migration läuft (Task ${id}, Zustand ${state})."; return ;;
+    failed|rejected|orphaned)
+      LOCK_STATE=migration_failed; LOCK_REASON="Die letzte Migration endete mit dem Zustand ${state} (Task ${id}); das Schema kann teilweise geändert sein."; return ;;
+  esac
+  ustate="$("$LOCK_DOCKER" service inspect --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' "${STACK}_backend" 2>/dev/null || true)"
+  case "$ustate" in
+    updating|rollback_started)
+      LOCK_STATE=busy; LOCK_REASON="Das Rolling Update von ${STACK}_backend läuft (${ustate})."; return ;;
+  esac
+  age=$(( $(date +%s) - ${LOCK_CREATED:-0} ))
+  if [ -n "$LOCK_HOST" ] && [ "$LOCK_HOST" = "$(lock_host)" ] && [ -n "$LOCK_PID" ]; then
+    if kill -0 "$LOCK_PID" 2>/dev/null; then
+      LOCK_STATE=busy; LOCK_REASON="Der Prozess ${LOCK_PID} (${LOCK_TOOL:-?}) läuft auf diesem Rechner noch."
     else
-      die "Ein anderer update.sh-Lauf für den Stack ${STACK} scheint aktiv zu sein (Sperre ${lock}, PID ${other:-?}). Läuft keiner, das Verzeichnis löschen und neu starten."
+      LOCK_STATE=orphan; LOCK_REASON="Der Prozess ${LOCK_PID} (${LOCK_TOOL:-?}) auf diesem Rechner ist beendet; keine Migration und kein Rollout laufen."
+    fi
+    return
+  fi
+  if [ "$age" -lt "$LOCK_ORPHAN_AFTER" ]; then
+    LOCK_STATE=busy; LOCK_REASON="Die Sperre ist jünger als $((LOCK_ORPHAN_AFTER / 60)) min; der Halter kann noch arbeiten (anderer Rechner oder unbekannt, nicht prüfbar)."
+  else
+    LOCK_STATE=orphan; LOCK_REASON="Älter als $((LOCK_ORPHAN_AFTER / 60)) min, keine Migration und kein Rollout laufen."
+  fi
+}
+
+# lock_report MODE (after lock_read): explains the existing lock and what to do; also runs lock_assess.
+# MODE update: update.sh offers the guided release itself; MODE plain: only the commands.
+lock_report() {
+  local holder
+  lock_assess
+  if [ -n "$LOCK_TOOL" ]; then
+    holder="${LOCK_TOOL} auf ${LOCK_HOST:-?} durch ${LOCK_USER:-?} (PID ${LOCK_PID:-?}, Tag ${LOCK_TAG:--})"
+  else
+    holder="unbekannt (Sperre ohne Angaben)"
+  fi
+  echo "Deploy-Sperre $(lock_name) besteht bereits, ein anderer Deploy hält sie oder hielt sie."
+  echo "  Gesetzt von: ${holder}"
+  echo "  Seit:        $(lock_time "${LOCK_CREATED:-0}") (vor $(lock_age "${LOCK_CREATED:-0}"))"
+  echo "  Zustand:     ${LOCK_REASON}"
+  echo "  Nichts wurde geändert (Env-Datei und Dienste unverändert)."
+  case "$LOCK_STATE" in
+    busy)
+      echo "Was tun: warten, bis der andere Deploy fertig ist, dann erneut starten. Ansehen: docker service ps ${STACK}_migrate; docker service ps ${STACK}_backend" ;;
+    migration_failed)
+      echo "Was tun: Migration prüfen (docker service ps --no-trunc ${STACK}_migrate; docker service logs ${STACK}_migrate), Schema bewerten (docs/BETRIEB.md, Deploy-Sperre)."
+      echo "         Erst danach die Sperre freigeben: docker config rm ${LOCK_ID}" ;;
+    orphan)
+      if [ "${1:-plain}" = update ]; then
+        echo "Was tun: Die Sperre sieht verwaist aus. update.sh bietet die Freigabe an (nicht mit --yes)."
+      else
+        echo "Was tun: Die Sperre sieht verwaist aus. Freigeben mit deploy/swarm/update.sh (fragt nach) oder nach Prüfung: docker config rm ${LOCK_ID}"
+      fi ;;
+  esac
+}
+# END lock.sh
+
+# ---- shared actions ----------------------------------------------------------------------------------------------------
+# update.sh offers to release an orphaned lock itself (after a typed confirmation, never with --yes). Returns only when the
+# lock was released, otherwise the run ends here, before anything is changed.
+handle_existing_lock() {
+  local answer
+  lock_report update >&2
+  if [ "$LOCK_STATE" = orphan ]; then
+    if [ "$YES" = 1 ]; then
+      echo "Mit --yes wird keine Sperre freigegeben. Nach Prüfung: docker config rm ${LOCK_ID} (oder update.sh ohne --yes starten)." >&2
+    else
+      printf 'Verwaiste Sperre %s jetzt freigeben? Zum Freigeben „freigeben“ eintippen, alles andere bricht ab: ' "$LOCK_ID"
+      read -r answer || answer=""
+      if [ "$answer" = freigeben ]; then
+        # Removed by id: if the lock was replaced meanwhile, the new one stays.
+        dk config rm "$LOCK_ID" >/dev/null || die "Freigabe fehlgeschlagen; die Sperre wurde inzwischen ersetzt oder entfernt. update.sh neu starten."
+        say "Sperre freigegeben."
+        return 0
+      fi
+      echo "Nicht freigegeben." >&2
     fi
   fi
-  LOCK_DIR="$lock"
-  echo "$$" > "$LOCK_DIR/pid"
+  REPORTED=1
+  exit 1
 }
+
+acquire_lock() {
+  # One run at a time, across all managers: a second run would start the migration job again while the first one waits.
+  if ! lock_acquire update.sh "$TAG"; then
+    lock_read || die "Die Deploy-Sperre $(lock_name) ließ sich nicht anlegen: ${LOCK_ERR}"
+    handle_existing_lock
+    lock_acquire update.sh "$TAG" || die "Die Deploy-Sperre $(lock_name) ließ sich nach der Freigabe nicht anlegen: ${LOCK_ERR}"
+  fi
+  LOCK_HELD=1
+  [ "$(env_get "$ENV_FILE" TIMETRACK_IMAGE)" = "$CURRENT_IMAGE" ] || die "Die Env-Datei wurde inzwischen geändert (anderer Deploy). Nichts geändert; update.sh neu starten."
+}
+
 confirm() {
   local answer
   if [ "$YES" = 1 ]; then say "Rückfrage übersprungen (--yes)."; return 0; fi
@@ -519,7 +724,7 @@ check_stack_drift() {
       (if $placement then "Konfigurationsdrift: Platzierung (Constraints/Präferenzen) des Backends weicht ab." else empty end),
       (if $pinneddrift then "Konfigurationsdrift: Platzierung oder Replikazahl von backend-pinned weicht ab, oder der Dienst fehlt." else empty end),
       (if ($nets|length)>0 then "Konfigurationsdrift: Netzwerkzuordnungen weichen ab: " + ($nets|names) else empty end),
-      (if ($missing|length)>0 then "Fehlende Swarm-Secrets: " + ($missing|names) + ". Vor dem Deploy create-secrets.sh --add-only ausführen; bei eigenen Secret-Namen die Zuordnung prüfen." else empty end),
+      (if ($missing|length)>0 then "Fehlende Swarm-Secrets: " + ($missing|names) + ". Vor dem Deploy setup.sh ausführen (legt fehlende Secrets an); bei eigenen Secret-Namen die Zuordnung in stack.env prüfen." else empty end),
       (if ($missing|length)>0 then 11 elif ($env|length)>0 or ($secrets|length)>0 or $replicas or $placement or $pinneddrift or ($nets|length)>0 then 10 else 0 end)
     ' >"$DRIFT_DIR/result" 2>/dev/null || rc=12
     if [ "$rc" = 0 ]; then
@@ -539,7 +744,7 @@ check_stack_drift() {
 # Shared by the drift reconciliation and the missing migration-service restore. Preserve the exact image digest.
 deploy_current_stack() {
   local run_image replicas
-  [ "$MISSING_SECRETS" = 0 ] || die "Secrets fehlen: zuerst create-secrets.sh --add-only ausführen."
+  [ "$MISSING_SECRETS" = 0 ] || die "Secrets fehlen: zuerst setup.sh ausführen (legt fehlende Secrets an)."
   run_image="$(svc_field "$BACKEND" '{{.Spec.TaskTemplate.ContainerSpec.Image}}')"
   replicas="$(svc_field "$BACKEND" '{{.Spec.Mode.Replicated.Replicas}}')"
   [ -n "$run_image" ] && [[ "$replicas" =~ ^[0-9]+$ ]] || die "Laufendes Image oder Replikazahl nicht sicher lesbar."
@@ -550,7 +755,7 @@ deploy_current_stack() {
   # shellcheck disable=SC1090
   ( set +u; set -a; . "$ENV_FILE"; set +a; export TIMETRACK_IMAGE="$run_image" BACKEND_REPLICAS="$replicas"
     dkl stack deploy --with-registry-auth --resolve-image never -c "$STACK_FILE" ${STACK_C_ARGS[@]+"${STACK_C_ARGS[@]}"} -c "$DRIFT_DIR/preserve.json" "$STACK" ) >/dev/null 2>&1 \
-    || die "docker stack deploy ist fehlgeschlagen (Details zum Schutz von Zugangsdaten unterdrückt). Secrets mit create-secrets.sh --add-only prüfen; Pflichtvariablen, Overlays und Zeitüberschreitung prüfen."
+    || die "docker stack deploy ist fehlgeschlagen (Details zum Schutz von Zugangsdaten unterdrückt). Secrets mit settings.sh show prüfen; Pflichtvariablen, Overlays und Zeitüberschreitung prüfen."
   watch_rollout
   watch_pinned
 }
@@ -809,6 +1014,9 @@ do_update() {
   echo "Env-Datei: ${ENV_FILE}"
   echo "Aktuell:   ${CURRENT_IMAGE}"
   echo "Neu:       ${NEW_IMAGE}"
+  echo
+  show_whats_new || echo "Was ist neu: keine Änderungsliste im Image ${NEW_IMAGE} (das Update geht trotzdem weiter)."
+  echo
   if [ "$DRY" = 1 ]; then
     if command -v docker >/dev/null 2>&1 && dk info >/dev/null 2>&1; then
       preflight_services
@@ -830,7 +1038,7 @@ do_update() {
   fi
 
   check_stack_drift
-  [ "$MISSING_SECRETS" = 0 ] || die "Secrets fehlen: zuerst create-secrets.sh --add-only ausführen."
+  [ "$MISSING_SECRETS" = 0 ] || die "Secrets fehlen: zuerst setup.sh ausführen (legt fehlende Secrets an)."
   if [ "$DRIFT" = 1 ] && [ "$APPLY_DRIFT" = 0 ]; then
     die "Konfigurationsdrift erkannt. Stack und Overlays prüfen, dann mit --apply-stack-drift erneut starten (Stack-Deploy kann alle Dienste ändern)."
   fi
