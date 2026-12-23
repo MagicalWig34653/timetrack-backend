@@ -49,3 +49,13 @@ Diese Datei hält nur kurze Einträge (Datum, Entscheidung, Grund), die keinen e
 - **Entscheidung:** Übernommen aus Todolino: `lock.sh` (clusterweite Sperre als Swarm-Config, Labels `timetrack.lock.*`; `setup.sh`, `settings.sh`, `update.sh`; ersetzt die lokale `/tmp`-Sperre von `update.sh`), aus `secrets.sh` nur die Eingabe eines eingefügten Schlüssels am Stück (`read_apns_key`), aus `db-common.sh` nur `MARIADB_ROOT_PASSWORD_FILE` und `MYSQL_PWD`. `backup.sh`/`restore.sh` liegen jetzt auch im Branch `deploy`. `update.sh` trägt eine wortgleiche Kopie von `lock.sh` (Regel vom 06.12.: `--self-update` holt nur diese Datei), ein Test vergleicht beide.
 - **Nicht übernommen, weil schon vorhanden:** `backup-db.sh`/`restore-db.sh` (`scripts/backup.sh`/`restore.sh` mit Manifest und Prüfsummen), `swarm-deploy.sh` (`update.sh` und `lib.sh` rollen selbst aus), `healthcheck.sh` (das Image hat `curl`, `/ready` steht in `stack.yaml`), `placement.sh` (Platzierungs-Slots in `stack.yaml`, Prüfung in `update.sh`), Overlays `stack.{mail,push,pinned,s3}.yaml` (alles über `.env` in einer Datei, ENV-STACK), `changes.sh` (06.12.).
 - **Grund:** Keine zweite Lösung für etwas, das Timetrack bereits kann.
+
+## 01.12.2026: Dependabot: transitives Paket direkt deklarieren
+
+- **Entscheidung:** Wechselt eine Abhängigkeit ein transitives Paket, dessen Modul wir direkt importieren, wird das neue Paket direkt in `Package.swift` deklariert (hier `swift-cbor`, Modul `CBOR`, für webauthn-swift 1.0.0-beta.4; `bd9593e`). Kein Pinnen der alten Version.
+- **Grund:** Der Dependabot-PR „minor-and-patch“ (#23, Lauf 46182591644) scheiterte am Linker mit `undefined reference … SwiftCBOR` in `WebAuthnService.swift`; ein Pin hätte künftige Sicherheitsupdates von webauthn-swift blockiert.
+
+## 02.12.2026: Dependabot: Redocly 2 übernehmen, rote PRs reparieren
+
+- **Entscheidung:** Redocly CLI Major 2 übernommen (#20), API-Seitenbau angepasst (`--openapi`, `--inlineBundle`; `6557608`). Rote Dependabot-PRs werden auf ihrem Branch repariert und gemergt, nicht geschlossen.
+- **Grund:** Der Pages-Build (Lauf 46808621350) brach mit Redocly 2 ab; Schließen hätte Dependabot nur denselben PR neu öffnen lassen.
