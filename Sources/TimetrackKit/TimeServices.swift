@@ -59,6 +59,7 @@ struct WorkModelService: Sendable {
     }
     func create(_ input: WorkModelDTO) async throws -> WorkModelDTO {
         _ = try input.engine()
+        try LocalDate.requireBookable(input.validFrom)
         let versions = try await WorkModelRecord.query(on: scope.db).filter(\.$accountId == scope.accountId).sort(\.$validFrom, .descending).all()
         if let previous = versions.first {
             guard input.validFrom.description > previous.validFrom else { throw APIError(.conflict, "model_overlap") }
@@ -170,6 +171,7 @@ struct SegmentService: Sendable {
     func create(_ input: SegmentInput, source: EngineSegmentSource = .manual, eventId: UUID? = nil) async throws -> EngineSegment {
         let value = EngineSegment(kind: input.kind, start: input.startedAt, end: input.endedAt,
                                   rawStartedAt: input.startedAt, rawEndedAt: input.endedAt, source: source, placeId: input.placeId, note: input.note)
+        try LocalDate.requireBookable(input.startedAt, input.endedAt)
         try await validate(value)
         let row = SegmentRecord(); row.id = value.id; row.accountId = scope.accountId
         row.rawStartedAt = value.rawStartedAt; row.rawEndedAt = value.rawEndedAt
@@ -179,7 +181,9 @@ struct SegmentService: Sendable {
         try await row.create(on: scope.db); return try row.dto()
     }
     func revise(_ row: SegmentRecord, value: EngineSegment, reason: String, storedReason: String? = nil) async throws -> EngineSegment {
-        try validateReason(reason); try await validate(value)
+        try validateReason(reason)
+        try LocalDate.requireBookable(value.startedAt, value.endedAt)
+        try await validate(value)
         let before = try row.dto()
         row.startedAt = value.startedAt; row.endedAt = value.endedAt; row.kind = value.kind.rawValue
         row.placeId = value.placeId; row.note = value.note; row.needsReview = value.needsReview

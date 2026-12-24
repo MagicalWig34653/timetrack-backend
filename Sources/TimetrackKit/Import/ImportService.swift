@@ -158,6 +158,11 @@ struct ImportService: Sendable {
                 if errors.count < ImportLimits.maxErrorsListed { errors.append(.init(row: number, code: code)) }
             case .candidate(var candidate):
                 total += 1; candidate.row = number
+                guard candidate.date.isBookable else {
+                    errorRows += 1
+                    if errors.count < ImportLimits.maxErrorsListed { errors.append(.init(row: number, code: "date_invalid")) }
+                    continue
+                }
                 let key = SegmentKey(start: candidate.start, end: candidate.end, kind: candidate.kind.rawValue)
                 if keys.contains(key) { duplicates += 1; continue }
                 if stored.overlaps(candidate.start, candidate.end) || accepted.overlaps(candidate.start, candidate.end) {

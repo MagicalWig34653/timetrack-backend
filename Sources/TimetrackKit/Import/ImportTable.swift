@@ -156,6 +156,7 @@ final class XLSXPackage: @unchecked Sendable {
     private var cachedShared: [String]?
     private var cachedStyles: [ImportCellStyle]?
     private var cachedSheets: [String: ImportSheet] = [:]
+    private var cachedCells = 0
     /// Number of times each package part was inflated and parsed (diagnostics for tests).
     private(set) var parseCounts: [String: Int] = [:]
 
@@ -271,6 +272,8 @@ final class XLSXPackage: @unchecked Sendable {
         let delegate = SheetDelegate(shared: cachedShared ?? [], styles: cachedStyles ?? [])
         try XMLRun.parse(sheetData, delegate)
         if delegate.tooManyRows { throw ImportErrors.tooManyRows }
+        cachedCells += delegate.cellCount
+        guard cachedCells <= ImportLimits.maxCells else { throw ImportErrors.tooLarge }
         let rows = delegate.result()
         cachedSheets[path] = .init(name: name, rows: rows, date1904: book.date1904)
         parseCounts[path, default: 0] += 1
@@ -450,6 +453,11 @@ private final class SheetDelegate: NSObject, XMLParserDelegate, AbortingDelegate
         case "b": return .bool(raw == "1" || raw == "true")
         default: return raw.isEmpty ? .empty : .number(raw, style)
         }
+    }
+    /// Size of `result()` without building it; an empty row counts as one.
+    var cellCount: Int {
+        guard let last = rows.keys.max() else { return 0 }
+        return rows.values.reduce(last - rows.count) { $0 + ($1.keys.max() ?? 0) + 1 }
     }
     func result() -> [[ImportCell]] {
         guard let last = rows.keys.max() else { return [] }

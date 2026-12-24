@@ -12,6 +12,22 @@ enum PlanningLimits {
 }
 
 extension LocalDate {
+    /// Years that bookings, work models, imports and statistics accept. The time account is walked day by day from its
+    /// first entry, so an unbounded date would cost unbounded work.
+    var isBookable: Bool {
+        (1970...(Calendar(identifier: .gregorian).component(.year, from: Date()) + 5)).contains(year)
+    }
+    static func requireBookable(_ dates: LocalDate...) throws {
+        guard dates.allSatisfy(\.isBookable) else { throw APIError.invalid }
+    }
+    static func requireBookable(_ instants: Date?...) throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        for case let instant? in instants {
+            // The era guard matters: a year BC reports a small positive year number.
+            guard instant.timeIntervalSince1970 >= 0, LocalDate.local(instant, calendar: utc).isBookable else { throw APIError.invalid }
+        }
+    }
     /// Inclusive span check shared by all range endpoints: `to >= from`, at most `maxDays` days.
     static func checkedRange(from: LocalDate, to: LocalDate, maxDays: Int) throws {
         guard to >= from else { throw APIError.invalid }
