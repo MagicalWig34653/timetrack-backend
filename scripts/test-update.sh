@@ -124,6 +124,7 @@ if [ "$1 $2" = "service update" ]; then
     exit 0
   fi
   [ -f "$ST/backend_update_fail" ] && { echo "Error: update failed" >&2; exit 1; }
+  img="$(printf '%s\n' "$@" | awk 'p {print; exit} $0=="--image" {p=1}')"; [ -z "$img" ] || echo "$img" > "$ST/live_image"
   exit 0
 fi
 if [ "$1 $2" = "service ls" ]; then
@@ -211,6 +212,17 @@ check "force re-run: .env.bak still holds the old image" "$([ "$(env_image "$D/a
 check "force re-run: no second stack deploy" "$([ "$(grep -c STACKDEPLOY "$ST/log")" = 1 ] && echo 0 || echo 1)"
 run_case --yes --tag "$NEW_TAG"
 check "same tag without --force: nothing to do" "$(has 'Nichts zu tun' && [ "$RC" = 0 ] && echo 0 || echo 1)"
+
+# A run that failed after writing the env file must not be reported as current afterwards.
+new_case stale 1
+sed -i.orig "s|^TIMETRACK_IMAGE=.*|TIMETRACK_IMAGE=${NEW_IMAGE}|" "$D/app/.env"
+run_case --yes --tag "$NEW_TAG"
+check "env ahead of the running service: update runs again" "$([ "$RC" = 0 ] && ! has 'Nichts zu tun' && logged "--image ${NEW_IMAGE} timetrack_backend" && echo 0 || echo 1)" "$OUT"
+new_case paused 1
+sed -i.orig "s|^TIMETRACK_IMAGE=.*|TIMETRACK_IMAGE=${NEW_IMAGE}|" "$D/app/.env"
+echo "${NEW_IMAGE}@sha256:0123" > "$ST/live_image"; echo paused > "$ST/ustate"
+run_case --yes --tag "$NEW_TAG"
+check "paused rollout: not reported as current, restarted" "$(! has 'Nichts zu tun' && logged "--image ${NEW_IMAGE} --force timetrack_backend" && echo 0 || echo 1)" "$OUT"
 
 # 3. Migrate service exists, job completes.
 new_case present 1 "done"
