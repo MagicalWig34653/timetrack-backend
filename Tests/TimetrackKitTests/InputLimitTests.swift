@@ -14,6 +14,17 @@ extension AuthTests {
         }
     }
 
+    /// Reading a day does not create anything, so it is not limited; it must still answer.
+    func testReadingTheLastCalendarDayAnswers() async throws {
+        try await withApp { app, auth in
+            let (owner, _) = try await registered(auth, db: app.db)
+            var model = modelBody()
+            model["fixedBreaks"] = [["start": "12:00", "end": "12:30"]]
+            try await timeRequest(app, owner, .POST, "work-models", model, status: .created)
+            try await timeRequest(app, owner, .GET, "time/days/9999-12-31")
+        }
+    }
+
     func testBookingsRejectDatesOutsideTheSupportedYears() async throws {
         try await withApp { app, auth in
             let (owner, _) = try await registered(auth, db: app.db)

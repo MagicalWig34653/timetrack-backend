@@ -251,9 +251,11 @@ public enum TimeEngine {
                                        repeated: Calendar.RepeatedTimePolicy) -> Date {
         let noon = calendar.date(from: DateComponents(year: date.year, month: date.month, day: date.day, hour: 12))!
         let midnight = calendar.startOfDay(for: noon)
+        // Foundation finds no next match at the very end of its calendar range; any signed-in account can ask for such a day.
         return calendar.nextDate(after: midnight.addingTimeInterval(-1),
                                  matching: DateComponents(hour: minutes / 60, minute: minutes % 60, second: 0),
-                                 matchingPolicy: .nextTime, repeatedTimePolicy: repeated, direction: .forward)!
+                                 matchingPolicy: .nextTime, repeatedTimePolicy: repeated, direction: .forward)
+            ?? midnight.addingTimeInterval(Double(minutes * 60))
     }
     private static func fixedBreakSpans(for date: LocalDate, model: EngineWorkModel) -> [Span] {
         let spans = model.fixedBreaks.map { template in
