@@ -224,6 +224,13 @@ echo "${NEW_IMAGE}@sha256:0123" > "$ST/live_image"; echo paused > "$ST/ustate"
 run_case --yes --tag "$NEW_TAG"
 check "paused rollout: not reported as current, restarted" "$(! has 'Nichts zu tun' && logged "--image ${NEW_IMAGE} --force timetrack_backend" && echo 0 || echo 1)" "$OUT"
 
+new_case stale_pinned 1
+sed -i.orig "s|^TIMETRACK_IMAGE=.*|TIMETRACK_IMAGE=${NEW_IMAGE}|" "$D/app/.env"
+echo "${NEW_IMAGE}@sha256:0123" > "$ST/live_image"; touch "$ST/pinned_exists"
+echo "$OLD_IMAGE" > "$ST/pinned_image"; echo 1 > "$ST/pinned_replicas"; echo 1/1 > "$ST/pinned_ls"; echo '{}' > "$ST/pinned_spec"
+run_case --yes --tag "$NEW_TAG"
+check "pinned service behind: update runs again" "$(! has 'Nichts zu tun' && [ "$(cat "$ST/pinned_image")" = "$NEW_IMAGE" ] && echo 0 || echo 1)" "$OUT"
+
 # 3. Migrate service exists, job completes.
 new_case present 1 "done"
 run_case --yes --tag "$NEW_TAG"
