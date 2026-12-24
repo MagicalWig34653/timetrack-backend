@@ -95,8 +95,14 @@ enum AccountEraser {
 
     // MARK: Credentials
 
+    /// Closes the invitation links the account created that are still open.
+    static func revokeInvitations(of account: UUID, on db: any Database, now: Date = Date()) async throws {
+        try await Invitation.query(on: db).filter(\.$createdBy == account).filter(\.$usedAt == nil).filter(\.$revokedAt == nil).set(\.$revokedAt, to: now).update()
+    }
+
     /// Makes every credential of the account unusable and removes push subscriptions. Used by disabling and deleting.
     static func revokeCredentials(of account: UUID, on db: any Database, now: Date = Date()) async throws {
+        try await revokeInvitations(of: account, on: db, now: now)
         try await Session.query(on: db).filter(\.$accountId == account).filter(\.$revokedAt == nil).set(\.$revokedAt, to: now).update()
         try await DeviceTokenRecord.query(on: db).filter(\.$accountId == account).filter(\.$revokedAt == nil).set(\.$revokedAt, to: now).update()
         try await TriggerLinkRecord.query(on: db).filter(\.$accountId == account).filter(\.$revokedAt == nil).set(\.$revokedAt, to: now).update()
@@ -121,7 +127,7 @@ enum AccountEraser {
     static func eraseRows(of account: UUID, on db: any Database, now: Date = Date()) async throws {
         for wipe in wipes { try await wipe.run(account, db) }
         // Invitations stay as history without a reference; links that were still open are closed.
-        try await Invitation.query(on: db).filter(\.$createdBy == account).filter(\.$usedAt == nil).filter(\.$revokedAt == nil).set(\.$revokedAt, to: now).update()
+        try await revokeInvitations(of: account, on: db, now: now)
         try await Invitation.query(on: db).filter(\.$createdBy == account).set(\.$createdBy, to: nil).update()
         try await Invitation.query(on: db).filter(\.$usedBy == account).set(\.$usedBy, to: nil).update()
         // `module_settings.updated_by` must keep pointing at an existing account.

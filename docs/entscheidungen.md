@@ -59,3 +59,8 @@ Diese Datei hält nur kurze Einträge (Datum, Entscheidung, Grund), die keinen e
 
 - **Entscheidung:** Redocly CLI Major 2 übernommen (#20), API-Seitenbau angepasst (`--openapi`, `--inlineBundle`; `6557608`). Rote Dependabot-PRs werden auf ihrem Branch repariert und gemergt, nicht geschlossen.
 - **Grund:** Der Pages-Build (Lauf 46808621350) brach mit Redocly 2 ab; Schließen hätte Dependabot nur denselben PR neu öffnen lassen.
+
+## 24.12.2026: Grenzen für Datums- und Importeingaben
+
+- **Entscheidung:** Buchungen, Arbeitsmodelle, Abschnitte, Importzeilen und Statistik nehmen nur Jahre von 1970 bis zum laufenden Jahr plus 5 an. Eine Excel-Datei darf über alle Blätter höchstens 1 Million Zellen belegen.
+- **Grund:** Das Zeitkonto wird tageweise gerechnet; der Aufwand einer Anfrage muss begrenzt bleiben. Bereits gespeicherte Werte ändert das nicht.

@@ -8,6 +8,8 @@ enum ImportLimits {
     static let maxFileBytes = 5 * 1024 * 1024
     static let maxRows = 20_000
     static let maxColumns = 256
+    /// Cells held in memory per file (rows are padded to their last used column), summed over all sheets.
+    static let maxCells = 1_000_000
     static let maxZipEntries = 64
     static let maxSheets = 256
     static let maxUncompressedBytes = 50 * 1024 * 1024

@@ -63,6 +63,8 @@ if [ -n "$LOCAL_FILES" ]; then
   LOCAL_FILES="$(cd "$LOCAL_FILES" && pwd -P)"   # the backend binds files to the real path (storage_location)
 fi
 
+# The dump must never be readable by others, not even while it is written or after a failure.
+umask 077
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$OUT"
 DEST="$(cd "$OUT" && pwd -P)/timetrack-backup-$STAMP"
