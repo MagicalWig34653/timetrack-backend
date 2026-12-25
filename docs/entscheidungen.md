@@ -64,3 +64,8 @@ Diese Datei hält nur kurze Einträge (Datum, Entscheidung, Grund), die keinen e
 
 - **Entscheidung:** Buchungen, Arbeitsmodelle, Abschnitte, Importzeilen und Statistik nehmen nur Jahre von 1970 bis zum laufenden Jahr plus 5 an. Eine Excel-Datei darf über alle Blätter höchstens 1 Million Zellen belegen.
 - **Grund:** Das Zeitkonto wird tageweise gerechnet; der Aufwand einer Anfrage muss begrenzt bleiben. Bereits gespeicherte Werte ändert das nicht.
+
+## 25.12.2026: Release-Lauf verträgt ein vorhandenes Release
+
+- **Entscheidung:** Gibt es zum Tag schon ein Release oder einen Entwurf, lädt `release.yml` die Dateien dazu (`--clobber`), behält Titel, Notizen und Entwurfsstatus und hängt den Notizkopf mit dem Quellcode-Angebot einmal an. Test: `scripts/test-release-step.sh`.
+- **Grund:** `gh release create` scheiterte bei einem von Hand angelegten Release, das Release blieb ohne Dateien (Karte 5AB9A787). Veröffentlicht wird ein Entwurf nicht automatisch.

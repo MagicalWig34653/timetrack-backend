@@ -112,6 +112,7 @@ else skip_step "contract and YAML parse" "python3 not installed"; fi
 
 run_step "shell syntax (bash -n) and shellcheck" shell_syntax
 run_step "update.sh offline tests (stub docker)" scripts/test-update.sh
+run_step "release step with an existing release (stub gh)" scripts/test-release-step.sh
 run_step "deploy branch and backup scripts (offline)" scripts/test-deploy-ops.sh
 run_step "setup.sh/settings.sh offline tests (stub docker, pseudo terminal)" scripts/test-setup.sh
 
