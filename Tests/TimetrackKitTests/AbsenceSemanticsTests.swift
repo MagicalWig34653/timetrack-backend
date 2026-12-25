@@ -149,7 +149,7 @@ extension AuthTests {
             XCTAssertEqual(past["balanceSeconds"] as? Int, balance, "balance through today equals balance through yesterday")
             XCTAssertTrue(past["todayDeltaSeconds"] is NSNull || past["todayDeltaSeconds"] == nil)
             // Weekends and public holidays have none.
-            let soll = try await day(app, context, today.description)["targetSeconds"] as? Int ?? 0
+            let soll = try object(await timeRequest(app, context, .GET, "time/days/\(today)"))["targetSeconds"] as? Int ?? 0
             if soll > 0 {
                 let delta = try XCTUnwrap(before["todayDeltaSeconds"] as? Int)
                 XCTAssertLessThan(delta, 0, "today's Soll is shown separately")
