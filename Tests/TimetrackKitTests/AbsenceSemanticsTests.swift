@@ -143,12 +143,14 @@ extension AuthTests {
             try await timeRequest(app, context, .POST, "work-models", modelBody(c3Today(-14).description), status: .created)
             let before = try object(await timeRequest(app, context, .GET, "time/account"))
             XCTAssertEqual(before["includesToday"] as? Bool, false)
-            // A weekday today has a Soll; the balance must not contain it.
+            // A working day today has a Soll; the balance must not contain it.
             let balance = try XCTUnwrap(before["balanceSeconds"] as? Int)
             let past = try object(await timeRequest(app, context, .GET, "time/account?asOf=\(yesterday)"))
             XCTAssertEqual(past["balanceSeconds"] as? Int, balance, "balance through today equals balance through yesterday")
             XCTAssertTrue(past["todayDeltaSeconds"] is NSNull || past["todayDeltaSeconds"] == nil)
-            if today.isoWeekday <= 5 {
+            // Weekends and public holidays have none.
+            let soll = try await day(app, context, today.description)["targetSeconds"] as? Int ?? 0
+            if soll > 0 {
                 let delta = try XCTUnwrap(before["todayDeltaSeconds"] as? Int)
                 XCTAssertLessThan(delta, 0, "today's Soll is shown separately")
             }

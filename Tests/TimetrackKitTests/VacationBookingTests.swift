@@ -124,7 +124,9 @@ extension AuthTests {
             let stopped = try object(await timeRequest(app, context, .POST, "time/timer/stop", ["clientEventId": UUID().uuidString.lowercased()]))
             XCTAssertNotNil(stopped["endedAt"])
             let value = try await day(app, context, today)
-            XCTAssertEqual(value["mark"] as? String, "vacation"); XCTAssertEqual(value["targetSeconds"] as? Int, 0)
+            // On a public holiday the holiday mark takes precedence over the vacation mark.
+            XCTAssertTrue(["vacation", "holiday"].contains(value["mark"] as? String ?? ""), "\(value["mark"] ?? "nil")")
+            XCTAssertEqual(value["targetSeconds"] as? Int, 0)
             try await AbsenceRecord.query(on: app.db).delete()
         }
     }
