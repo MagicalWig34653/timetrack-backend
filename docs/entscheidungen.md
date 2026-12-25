@@ -59,3 +59,8 @@ Diese Datei hält nur kurze Einträge (Datum, Entscheidung, Grund), die keinen e
 
 - **Entscheidung:** Redocly CLI Major 2 übernommen (#20), API-Seitenbau angepasst (`--openapi`, `--inlineBundle`; `6557608`). Rote Dependabot-PRs werden auf ihrem Branch repariert und gemergt, nicht geschlossen.
 - **Grund:** Der Pages-Build (Lauf 46808621350) brach mit Redocly 2 ab; Schließen hätte Dependabot nur denselben PR neu öffnen lassen.
+
+## 25.12.2026: Release-Lauf verträgt ein vorhandenes Release
+
+- **Entscheidung:** Gibt es zum Tag schon ein Release oder einen Entwurf, lädt `release.yml` die Dateien dazu (`--clobber`), behält Titel, Notizen und Entwurfsstatus und hängt den Notizkopf mit dem Quellcode-Angebot einmal an. Test: `scripts/test-release-step.sh`.
+- **Grund:** `gh release create` scheiterte bei einem von Hand angelegten Release, das Release blieb ohne Dateien (Karte 5AB9A787). Veröffentlicht wird ein Entwurf nicht automatisch.
