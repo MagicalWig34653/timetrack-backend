@@ -50,4 +50,18 @@ out="$(client MARIADB_ROOT_PASSWORD=env-secret)"
 out="$(client)"; rc=$?
 [ "$rc" != 0 ] && [[ "$out" != *"args="* ]]; ok "container mode without any root password stops before the client runs" $?
 
+# ---- 3. no leftovers and no readable dumps ---------------------------------------------------------------------------------
+# A pasted APNs key lands in a temporary file that must be gone after the exit cleanup.
+mkdir -p "$ROOT/keytmp"
+printf -- '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n' \
+  | TMPDIR="$ROOT/keytmp" bash -c 'set -euo pipefail; . "$1/deploy/swarm/lib.sh"; trap tt_cleanup EXIT; read_apns_key >/dev/null; [ -s "$KEY_FILE" ]' x "$REPO" >/dev/null 2>&1
+ok "a pasted key is stored in a temporary file" $?
+[ -z "$(find "$ROOT/keytmp" -mindepth 1)" ]; ok "the pasted key is removed on exit" $?
+
+# A backup that fails half-way keeps its directory; nobody else may read what is in it.
+printf '#!/usr/bin/env bash\necho "partial dump"\n' > "$ROOT/bin/mariadb-dump"; chmod +x "$ROOT/bin/mariadb-dump"
+(umask 022; PATH="$ROOT/bin:$PATH" MARIADB_ROOT_PASSWORD=x scripts/backup.sh --driver mariadb --db-container db --db-name tt --out "$ROOT/bak") >"$ROOT/bak.log" 2>&1
+[ $? != 0 ] && [ -n "$(find "$ROOT/bak" -name 'db.sql.gz')" ]; ok "an incomplete dump fails and is kept" $?
+[ -z "$(find "$ROOT/bak" -mindepth 1 \( -perm -040 -o -perm -004 \))" ]; ok "the incomplete backup is private" $?
+
 echo; echo "$((N - FAILS))/$N passed"; [ "$FAILS" = 0 ]

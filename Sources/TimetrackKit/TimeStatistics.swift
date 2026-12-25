@@ -56,6 +56,7 @@ struct StatisticsService: Sendable {
 
     func series(from: LocalDate, to: LocalDate, granularity: StatisticsGranularity, basis: StatisticsBasis,
                 now: Date = Date()) async throws -> TimeStatisticsDTO {
+        try LocalDate.requireBookable(from, to)
         try LocalDate.checkedRange(from: from, to: to, maxDays: Self.maxDays)
         // W4: windowed snapshot after the last month-end checkpoint before `from`; the cumulative balance starts from it.
         let inputs = try await scope.account.balanceInputs(anchor: from, through: to, also: from...to, now: now)

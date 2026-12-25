@@ -51,6 +51,7 @@ struct AccountAdminService: Sendable {
                 if target.role == .admin, target.disabledAt == nil { try await Self.requireOtherActiveAdmin(excluding: id, on: tx) }
                 let old = target.role.rawValue
                 target.role = role; try await target.update(on: tx)
+                if role != .admin { try await AccountEraser.revokeInvitations(of: id, on: tx) }
                 try await AccountAuditRecord(action: "account.role_changed", actor: actor, target: id, detail: "\(old)->\(role.rawValue)").create(on: tx)
             }
             if let state = input.state {

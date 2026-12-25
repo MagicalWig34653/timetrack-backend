@@ -134,7 +134,7 @@ enum WorktimeWorkbook {
                 if weekLabel(cell(row, 0)) { remaining = 7; continue }
                 guard remaining > 0 else { continue }
                 remaining -= 1
-                guard let date = date(cell(row, 0), system: system) else {
+                guard let date = date(cell(row, 0), system: system), date.isBookable else {
                     errors.append(.init(row: number, code: "date_invalid")); continue
                 }
                 if cell(row, 1) != .empty || cell(row, 2) != .empty || cell(row, 5) != .empty {

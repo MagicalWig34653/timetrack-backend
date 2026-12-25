@@ -313,7 +313,7 @@ for kind in $SECRET_KINDS; do
     apns)
       p="$(get APNS_KEY_SOURCE '')"
       v="$(provided_secret APNS_PRIVATE_KEY)"
-      if [ -z "$p" ] && [ -n "$v" ]; then p="$(tt_tmpfile)"; printf '%b\n' "$v" > "$p"; fi
+      if [ -z "$p" ] && [ -n "$v" ]; then tt_tmpfile; p="$TT_FILE"; printf '%b\n' "$v" > "$p"; fi
       if [ -z "$p" ] && [ "$APNS_ON" = 1 ] && [ "$NONINTERACTIVE" = 0 ]; then read_apns_key; p="$KEY_FILE"; fi
       if [ -n "$p" ]; then valid_p8 "$p" || die "APNS_KEY_SOURCE ungültig"; APNS_P8="$p"; ACTION_apns=create
       else declare_value apns "$PLACEHOLDER"; ACTION_apns=placeholder; fi ;;

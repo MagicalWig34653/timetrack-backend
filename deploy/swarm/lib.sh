@@ -40,7 +40,8 @@ find_env_file() { # script_dir
 }
 # Temporary files (a pasted APNs key) live in one private directory that is removed on exit.
 TT_TMP=""
-tt_tmpfile() { [ -n "$TT_TMP" ] || TT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/tt-deploy.XXXXXX")"; mktemp "$TT_TMP/key.XXXXXX"; }
+# Sets TT_FILE. Never call it in $(...): the parent shell would not learn of the directory and could not remove it.
+tt_tmpfile() { [ -n "$TT_TMP" ] || TT_TMP="$(mktemp -d "${TMPDIR:-/tmp}/tt-deploy.XXXXXX")"; TT_FILE="$(mktemp "$TT_TMP/key.XXXXXX")"; }
 tt_cleanup() {
   if [ "${LOCK_HELD:-0}" = 1 ]; then lock_finish || true; fi
   [ -z "$TT_TMP" ] || rm -rf "$TT_TMP"
@@ -66,7 +67,7 @@ take_deploy_lock() {
 # one Ctrl-D. Read character by character (-icanon): line-wise a last line without break would hang.
 # The EXIT trap restores the terminal; INT/TERM only exit, because an interrupted "read -n" writes its own state back first.
 read_apns_key() {
-  local c line="" text="" path="" tty=0 saved="" old_exit f
+  local c line="" text="" path="" tty=0 saved="" old_exit
   if [ -t 0 ]; then
     tty=1
     saved="$(stty -g 2>/dev/null)" || saved=""
@@ -104,7 +105,7 @@ read_apns_key() {
     [ -z "$old_exit" ] || eval "$old_exit"
   fi
   case "$text" in
-    *-----BEGIN*) f="$(tt_tmpfile)"; printf '%s' "$text" > "$f"; KEY_FILE="$f" ;;
+    *-----BEGIN*) tt_tmpfile; printf '%s' "$text" > "$TT_FILE"; KEY_FILE="$TT_FILE" ;;
     *) [ -n "$path$text" ] || die "Eingabe abgebrochen"; KEY_FILE="${path:-${text%$'\n'}}" ;;
   esac
 }

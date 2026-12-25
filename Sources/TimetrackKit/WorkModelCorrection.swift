@@ -50,6 +50,7 @@ extension WorkModelService {
     private func plan(_ id: UUID, input: WorkModelDTO, versions: [WorkModelDTO]) throws -> Plan {
         guard let current = versions.first(where: { $0.id == id }) else { throw APIError.missing }
         _ = try input.engine()
+        try LocalDate.requireBookable(input.validFrom)
         let others = versions.filter { $0.id != id }
         let previous = others.last { $0.validFrom < current.validFrom }
         let next = others.first { $0.validFrom > current.validFrom }

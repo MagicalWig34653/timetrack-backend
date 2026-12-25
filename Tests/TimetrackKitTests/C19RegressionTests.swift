@@ -15,7 +15,8 @@ extension AuthTests {
         let recipient = try await second(app, auth, owner)
         let share = try object(await api(app, owner, .POST, "shares", ["recipientHandle": recipient.account.handle, "scopes": ["plan": true, "actual": true, "vacation": true]], .created))
         let shareID = try XCTUnwrap(share["id"] as? String)
-        try await api(app, owner, .POST, "work-models", modelBody("0001-01-01"), .created)
+        try await api(app, owner, .POST, "work-models", modelBody("0001-01-01"), .badRequest)
+        try await api(app, owner, .POST, "work-models", modelBody("1970-01-01"), .created)
         for date in ["0001-01-01", "9999-12-31"] {
             for path in ["plan/days", "absences", "time/days"] {
                 try await api(app, owner, .GET, path + "?from=\(date)&to=\(date)")

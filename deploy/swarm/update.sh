@@ -1042,7 +1042,16 @@ do_update() {
   if [ "$DRIFT" = 1 ] && [ "$APPLY_DRIFT" = 0 ]; then
     die "Konfigurationsdrift erkannt. Stack und Overlays prüfen, dann mit --apply-stack-drift erneut starten (Stack-Deploy kann alle Dienste ändern)."
   fi
-  if [ "$NEW_IMAGE" = "$CURRENT_IMAGE" ] && [ "$FORCE" = 0 ] && [ "$DRIFT" = 0 ]; then
+  # The env file is written before migration and rollout: after a failed run it is ahead of the running service.
+  local running="" rollout=""
+  running="$(svc_field "$BACKEND" '{{.Spec.TaskTemplate.ContainerSpec.Image}}' | sed 's/@sha256:.*//')"
+  rollout="$(svc_field "$BACKEND" '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}')"
+  # The same holds for the pinned second backend service, which is rolled out last.
+  if [ "$running" = "$NEW_IMAGE" ] && service_exists "$PINNED"; then
+    running="$(svc_field "$PINNED" '{{.Spec.TaskTemplate.ContainerSpec.Image}}' | sed 's/@sha256:.*//')"
+  fi
+  case "$rollout" in paused|rollback*) if [ "$NEW_IMAGE" = "$CURRENT_IMAGE" ]; then force_flag="--force"; fi ;; esac
+  if [ "$NEW_IMAGE" = "$CURRENT_IMAGE" ] && [ "$running" = "$NEW_IMAGE" ] && [ -z "$force_flag" ] && [ "$FORCE" = 0 ] && [ "$DRIFT" = 0 ]; then
     good "Bereits auf dem neuesten Stand. Nichts zu tun (--force startet trotzdem neu)."
     return 0
   fi
