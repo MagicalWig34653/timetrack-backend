@@ -124,7 +124,9 @@ extension AuthTests {
             let stopped = try object(await timeRequest(app, context, .POST, "time/timer/stop", ["clientEventId": UUID().uuidString.lowercased()]))
             XCTAssertNotNil(stopped["endedAt"])
             let value = try await day(app, context, today)
-            XCTAssertEqual(value["mark"] as? String, "vacation"); XCTAssertEqual(value["targetSeconds"] as? Int, 0)
+            // A public holiday wins over the vacation mark; the target is zero either way.
+            let isHoliday = HolidayCalendar.isHoliday(vbToday(), days: try HolidayCalendar.calendar(year: vbToday().year))
+            XCTAssertEqual(value["mark"] as? String, isHoliday ? "holiday" : "vacation"); XCTAssertEqual(value["targetSeconds"] as? Int, 0)
             try await AbsenceRecord.query(on: app.db).delete()
         }
     }
