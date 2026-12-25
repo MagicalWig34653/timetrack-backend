@@ -95,7 +95,7 @@ VitePress, Versionen fest in `site/package.json`, Lockfile eingecheckt. `npm run
 
 1. Vertragsversion in `contracts/openapi.yaml` und Stand in `docs/STATUS.md` pflegen.
 2. Tag setzen: `git tag v0.15.0 && git push origin v0.15.0` (nicht automatisch; Push ist eine bewusste Handlung).
-3. `release.yml` ruft die CI auf und erstellt bei Erfolg das Release (`gh release create --generate-notes`; Tags mit `-` im Namen werden als Vorabversion markiert) mit Quellarchiv, `openapi-<Tag>.yaml`, `THIRD-PARTY-NOTICES-<Tag>.txt` (Lizenztexte der SwiftPM-Pins, erzeugt in einem `swift:6.3-noble`-Container mit `scripts/third-party-notices.sh`) und `SHA256SUMS`. Der Text enthält das AGPL-Quellcode-Angebot.
+3. `release.yml` ruft die CI auf und erstellt bei Erfolg das Release (`gh release create --generate-notes`; Tags mit `-` im Namen werden als Vorabversion markiert) mit Quellarchiv, `openapi-<Tag>.yaml`, `THIRD-PARTY-NOTICES-<Tag>.txt` (Lizenztexte der SwiftPM-Pins, erzeugt in einem `swift:6.3-noble`-Container mit `scripts/third-party-notices.sh`) und `SHA256SUMS`. Der Text enthält das AGPL-Quellcode-Angebot. Gibt es zum Tag schon ein Release oder einen Entwurf (von Hand angelegt), legt der Lauf kein zweites an: Er lädt die Dateien dazu (gleiche Namen werden ersetzt), behält Titel, Notizen und Entwurfsstatus und hängt den Text mit dem Quellcode-Angebot an die Notizen an.
 4. `docker.yml` baut parallel dasselbe Tag als Image (`ghcr.io/<Eigentümer>/timetrack-backend:<Version>`, `latest`). Im Swarm-Stack `TIMETRACK_IMAGE` auf dieses Tag setzen (`docs/BETRIEB.md`).
 5. Pages werden bei Änderungen auf `main` neu gebaut, nicht erst beim Tag.
 
