@@ -1,0 +1,41 @@
+# Swarm acceptance for the deploy scripts in a throw-away docker-in-docker Swarm: fresh install, settings change, update
+# of an older stack, rollback (scripts/test-swarm-setup.sh). Runs only when the deploy files or the test change.
+name: Swarm
+
+on:
+  pull_request:
+    paths: &paths
+      - deploy/swarm/**
+      - scripts/test-swarm-setup.sh
+      - scripts/sync-deploy-branch.sh
+      - .github/workflows/swarm.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swarm-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  swarm:
+    name: Swarm deploy smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Run the Swarm acceptance
+        run: |
+          set -o pipefail
+          scripts/test-swarm-setup.sh 2>&1 | tee swarm-test.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: swarm-test-log
+          path: swarm-test.log

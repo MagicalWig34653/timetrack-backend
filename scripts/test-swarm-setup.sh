@@ -8,7 +8,10 @@
 #               start the backend), then the repeat with the right one; secrets, rotation, settings, idempotent re-run.
 #   scenario 2: migration of an old install step by step as docs/DEPLOYMENT.md describes it (old flat directory with the former
 #               create-secrets.sh, a running old stack, .env copied into the clone, setup.sh, deploy with the new file).
-# Needs: docker, git, curl, python3, network (pulls the published backend image once). Not part of CI (heavy).
+#   scenario 3: update of a running installation whose stack has no own network yet (released image, default answers) with
+#               update.sh: refused without --apply-stack-drift, switch to the `internal` overlay, a proxy service inside the
+#               Swarm, measured interruption, settings.sh change and update.sh --rollback.
+# Needs: docker, git, curl, python3, network (pulls published backend images). CI: .github/workflows/swarm.yml.
 # Usage: scripts/test-swarm-setup.sh [IMAGE] [--keep]     default image: ghcr.io/magicalwig34653/timetrack-backend:latest
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
@@ -42,6 +45,17 @@ start_swarm() { # publishes the Docker API on a random loopback port and the sta
 }
 http() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@"; }
 wait_ready() { for _ in $(seq 1 60); do [ "$(http http://127.0.0.1:18080/ready)" = 200 ] && return 0; sleep 2; done; return 1; }
+
+attached() { # service: the names of the networks the service is attached to, space separated
+  local id
+  for id in $(docker service inspect "$1" --format '{{range .Spec.TaskTemplate.Networks}}{{.Target}} {{end}}' 2>/dev/null); do
+    docker network inspect "$id" --format '{{.Name}}' 2>/dev/null
+  done | sort | tr '\n' ' ' | sed 's/ $//'
+}
+internal_network_ok() {
+  [ "$(docker network inspect timetrack_internal --format '{{.Driver}} {{.Attachable}}' 2>/dev/null)" = "overlay true" ]
+}
+ingress_subnet() { docker network inspect ingress --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}'; }
 
 # A real deploy branch, built from the committed HEAD by the real sync script in a throw-away clone (nothing is pushed).
 make_deploy_clone() { # target dir
@@ -124,6 +138,11 @@ grep -q '^SECRET_DB_PASSWORD_NAME=tt_db_password_[0-9]\{14\}$' "$ENVF"; ok "the 
 docker secret inspect tt_db_password >/dev/null 2>&1 && r=1 || r=0; ok "the old wrong database secret was removed" $r
 [ "$(docker secret ls -q | wc -l | tr -d ' ')" = 6 ]; ok "exactly six secrets exist" $?
 docker service inspect timetrack_backend timetrack_migrate >/dev/null 2>&1; ok "services timetrack_backend and timetrack_migrate exist" $?
+internal_network_ok; ok "the stack network timetrack_internal is an attachable overlay" $?
+for svc in timetrack_backend timetrack_migrate; do
+  got="$(attached "$svc")"; case " $got " in *" timetrack_internal "*) r=0 ;; *) r=1 ;; esac
+  ok "$svc is attached to timetrack_internal (got: $got)" $r
+done
 code="$(http -H 'Accept: text/html' http://127.0.0.1:18080/)"; ok "start address: GET / for a browser (Accept: text/html) answers 200 (got $code)" "$([ "$code" = 200 ] && echo 0 || echo 1)"; echo "  info: GET / without Accept: text/html -> $(http http://127.0.0.1:18080/) (API clients unchanged)"
 ls -l "$ENVF" | cut -c1-10 | grep -q '^-rw-------$'; ok ".env has mode 600" $?
 grep -q "$DBPW" "$ENVF" && r=1 || r=0; ok "no secret value in .env" $r
@@ -172,6 +191,7 @@ printf 'x' > "$ROOT/bad.key"
 [ "$rc" != 0 ] && grep -q 'PEM\|ungültig\|Schlüssel' "$ROOT/rot4.out"; ok "an invalid APNs key is refused before anything is changed ($rc)" $?
 (cd "$W" && ./settings.sh set SESSION_TTL_HOURS=200 && ./settings.sh apply) >"$ROOT/set1.out" 2>&1; rc=$?; ok "settings set + apply ($rc)" "$rc"
 docker service inspect timetrack_backend --format '{{json .Spec.TaskTemplate.ContainerSpec.Env}}' | grep -q 'SESSION_TTL_HOURS=200'; ok "the changed setting reached the service" $?
+got="$(attached timetrack_backend)"; case " $got " in *" timetrack_internal "*) r=0 ;; *) r=1 ;; esac; ok "after settings apply the backend stays on timetrack_internal (got: $got)" $r
 (cd "$W" && ./setup.sh --non-interactive --yes) >"$ROOT/setup1c.out" 2>&1; rc=$?; ok "setup.sh again on the running stack is idempotent ($rc)" "$rc"
 [ "$(docker secret ls -q | wc -l | tr -d ' ')" = 6 ]; ok "still exactly six secrets after the re-run" $?
 (cd "$W" && ./setup.sh --dry-run --non-interactive --yes) >"$ROOT/dry1.out" 2>&1; rc=$?
@@ -225,5 +245,61 @@ wait_ready; ok "step 8: the backend is ready after the deploy with the new file"
 # The public URL of the example domain is not reachable from here, so only the two public-URL problems may remain.
 grep -q 'Keine Konfigurationsdrift' "$ROOT/status3.out" && grep -q 'Ergebnis: 2 Problem' "$ROOT/status3.out"; ok "step 8: update.sh --status reports no drift (only the unreachable public URL)" $?
 (cd "$W" && ./setup.sh --non-interactive --yes) >"$ROOT/mig_again.out" 2>&1; rc=$?; ok "setup.sh again on the migrated stack is idempotent ($rc)" "$rc"
+
+echo "# scenario 3: update of a running installation without an own stack network (update.sh, settings.sh, rollback)"
+OLD_RELEASE="${DEFAULT_IMAGE%:*}:0.2.0"
+start_swarm; ok "fresh Swarm for the update scenario" $?
+make_deploy_clone "$ROOT/timetrack-deploy3"; ok "deploy branch cloned for the update scenario" $?
+CL="$ROOT/timetrack-deploy3"; W="$CL/deploy/swarm"; ENVF="$CL/.env"
+# the stack file as it was before the own network: no service `networks:` and no top-level `networks:` block
+python3 -I - "$W/stack.yaml" <<'PY'
+import re, sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+text = re.sub(r"(?m)^    networks: \[internal\]\n", "", text)
+text = re.sub(r"(?m)^networks:\n(?:  .*\n)+\n?", "", text)
+open(path, "w", encoding="utf-8").write(text)
+PY
+typed="$(printf 'Datenbank-Host\t%s\nTrusted-Proxy-Netze\t10.0.0.0/8\nÖffentliche Domain\ttimetrack.example.test\nImage\t%s' "$DBIP" "$OLD_RELEASE")"
+typed="$typed$(printf '\nDatenbank-Passwort \\(Eingabe\t%s\nDatenbank-Passwort \\(Wiederholung\t%s' "$DBPW" "$DBPW")"
+pty "$typed" "$W" ./setup.sh >"$ROOT/old_setup.out" 2>&1; rc=$?
+ok "old state: setup.sh installs release ${OLD_RELEASE##*:} ($rc)" "$rc"; [ "$rc" = 0 ] || tail -30 "$ROOT/old_setup.out"
+got="$(attached timetrack_backend)"; [ "$got" = timetrack_default ]; ok "old state: the backend is on timetrack_default only (got: $got)" $?
+ingress_before="$(ingress_subnet)"
+# a reverse proxy running inside the Swarm: reaches the backend by service name over the stack network
+docker service create --detach=false --name proxy --network timetrack_default --no-resolve-image --entrypoint sleep "$OLD_RELEASE" 3600 >/dev/null 2>&1; ok "old state: a proxy service joins timetrack_default" $?
+proxy_get() { docker exec "$(docker ps -qf label=com.docker.swarm.service.name=proxy | head -1)" curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://timetrack_backend:8080/ready 2>/dev/null; }
+[ "$(proxy_get)" = 200 ]; ok "old state: the proxy reaches the backend" $?
+
+( cd "$W" && git checkout -q -- stack.yaml )
+(cd "$W" && ./update.sh --tag "${IMAGE##*:}" --yes --no-self-check) >"$ROOT/upd_refused.out" 2>&1; rc=$?
+[ "$rc" != 0 ] && grep -q 'Netzwerkzuordnungen' "$ROOT/upd_refused.out" && grep -q -- '--apply-stack-drift' "$ROOT/upd_refused.out"; ok "update.sh without --apply-stack-drift stops and names the network drift ($rc)" $?
+got="$(attached timetrack_backend)"; [ "$got" = timetrack_default ]; ok "the refused update changed nothing (got: $got)" $?
+
+: >"$ROOT/poll.log"
+( while :; do echo "$(date +%s) published=$(http http://127.0.0.1:18080/ready)"; sleep 0.5; done ) >>"$ROOT/poll.log" 2>/dev/null &
+poll=$!
+(cd "$W" && ./update.sh --tag "${IMAGE##*:}" --apply-stack-drift --yes --no-self-check) >"$ROOT/upd.out" 2>&1; rc=$?
+ok "update.sh --apply-stack-drift from ${OLD_RELEASE##*:} to ${IMAGE##*:} succeeds ($rc)" "$rc"; [ "$rc" = 0 ] || tail -30 "$ROOT/upd.out"
+wait_ready; ok "the backend is ready after the update" $?
+kill "$poll"; wait "$poll" 2>/dev/null
+echo "  info: published port during the update: $(grep -c . "$ROOT/poll.log") probes, $(grep -vc 'published=200' "$ROOT/poll.log") without 200"
+internal_network_ok; ok "update: timetrack_internal is an attachable overlay" $?
+got="$(attached timetrack_backend)"; [ "$got" = timetrack_internal ]; ok "update: the backend is on timetrack_internal only (got: $got)" $?
+got="$(attached timetrack_migrate)"; [ "$got" = timetrack_internal ]; ok "update: the migrate job is on timetrack_internal only (got: $got)" $?
+[ "$(ingress_subnet)" = "$ingress_before" ]; ok "update: the ingress subnet (published port, TRUSTED_PROXY_CIDRS) is unchanged ($ingress_before)" $?
+code="$(proxy_get)"; [ "$code" != 200 ]; ok "update: a proxy still on timetrack_default no longer reaches the backend (got $code)" $?
+docker service update --detach=false --network-add timetrack_internal proxy >/dev/null 2>&1
+code="$(proxy_get)"; [ "$code" = 200 ]; ok "update: after joining timetrack_internal the proxy reaches the backend (got $code)" $?
+echo "  info: subnets now: default=$(docker network inspect timetrack_default --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}') internal=$(docker network inspect timetrack_internal --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}') ingress=$(ingress_subnet)"
+(cd "$W" && ./update.sh --status --no-self-check) >"$ROOT/upd_status.out" 2>&1
+grep -q 'Keine Konfigurationsdrift' "$ROOT/upd_status.out"; ok "update: update.sh --status reports no drift" $?
+(cd "$W" && ./settings.sh set SESSION_TTL_HOURS=200 && ./settings.sh apply) >"$ROOT/upd_set.out" 2>&1; rc=$?; ok "update: settings set + apply ($rc)" "$rc"
+docker service inspect timetrack_backend --format '{{json .Spec.TaskTemplate.ContainerSpec.Env}}' | grep -q 'SESSION_TTL_HOURS=200' && [ "$(attached timetrack_backend)" = timetrack_internal ]; ok "update: the changed setting reached the service, network unchanged" $?
+(cd "$W" && ./update.sh --rollback --yes --no-self-check) >"$ROOT/rollback.out" 2>&1; rc=$?
+ok "update.sh --rollback ($rc)" "$rc"; [ "$rc" = 0 ] || tail -30 "$ROOT/rollback.out"
+docker service inspect timetrack_backend --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' | grep -q ":${OLD_RELEASE##*:}\(@\|$\)"; ok "rollback: the backend runs ${OLD_RELEASE##*:} again" $?
+wait_ready; ok "rollback: the old release is ready" $?
+[ "$(attached timetrack_backend)" = timetrack_internal ] && [ "$(proxy_get)" = 200 ]; ok "rollback: stays on timetrack_internal, the proxy still reaches it" $?
 
 echo; echo "$((N - FAILS))/$N passed"; [ "$FAILS" = 0 ]
