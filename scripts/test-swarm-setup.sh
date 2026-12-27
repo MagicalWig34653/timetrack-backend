@@ -62,7 +62,8 @@ make_deploy_clone() { # target dir
   [ -z "$(git status --porcelain)" ] || echo "  note: uncommitted changes are NOT part of this test (the clone is built from the committed HEAD)"
   rm -rf "$ROOT/srcclone"
   git clone -q --no-hardlinks "$REPO" "$ROOT/srcclone" || return 1
-  ( cd "$ROOT/srcclone" && git checkout -q -B main HEAD && scripts/sync-deploy-branch.sh >/dev/null ) || return 1
+  ( cd "$ROOT/srcclone" && git checkout -q -B main HEAD && GIT_AUTHOR_NAME=swarm-test GIT_AUTHOR_EMAIL=swarm-test@example.test \
+      GIT_COMMITTER_NAME=swarm-test GIT_COMMITTER_EMAIL=swarm-test@example.test scripts/sync-deploy-branch.sh >/dev/null ) || return 1
   git clone -q --branch deploy --single-branch "file://$ROOT/srcclone" "$1" || return 1
 }
 
