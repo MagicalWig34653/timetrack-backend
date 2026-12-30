@@ -9,6 +9,7 @@ Die Workflows liegen je Repository unter `.github/workflows/`. Backend (Hauptrep
 | Repository | Datei | Auslöser | Zweck |
 | --- | --- | --- | --- |
 | Backend | `ci.yml` | Push auf `main`, Pull Request, aufrufbar von `release.yml` | Swift-Build und Tests (SQLite), Tests gegen MariaDB 12.3, Vertrags- und Skriptprüfungen, Compose/Stack-Konfiguration |
+| Backend | `swarm.yml` | Push `main` und Pull Request (nur `deploy/swarm/`, Swarm-Testskript, Sync-Skript), manuell | Deploy-Smoke in einem Wegwerf-Swarm: Neuinstallation, Einstellung ändern, Update eines Stacks ohne eigenes Netz, Rollback (`scripts/test-swarm-setup.sh`) |
 | Backend | `docker.yml` | Push `main`, Tags `v*`, Pull Request (nur bei Docker-relevanten Pfaden) | Image für amd64 und arm64 bauen; ab `main`/Tag nach GHCR veröffentlichen; Smoke-Test `/health` |
 | Backend | `pages.yml` | Push `main` auf `site/`, `docs/`, `contracts/`; Pull Request (nur Build) | Website bauen und auf GitHub Pages veröffentlichen |
 | Backend | `release.yml` | Tag `v*` | CI ausführen, GitHub Release mit generierten Notizen, OpenAPI-Vertrag, Quellarchiv, Lizenzhinweise, Prüfsummen |

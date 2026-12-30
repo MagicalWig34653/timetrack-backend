@@ -69,3 +69,8 @@ Diese Datei hält nur kurze Einträge (Datum, Entscheidung, Grund), die keinen e
 
 - **Entscheidung:** Gibt es zum Tag schon ein Release oder einen Entwurf, lädt `release.yml` die Dateien dazu (`--clobber`), behält Titel, Notizen und Entwurfsstatus und hängt den Notizkopf mit dem Quellcode-Angebot einmal an. Test: `scripts/test-release-step.sh`.
 - **Grund:** `gh release create` scheiterte bei einem von Hand angelegten Release, das Release blieb ohne Dateien (Karte 5AB9A787). Veröffentlicht wird ein Entwurf nicht automatisch.
+
+## 27.12.2026: Swarm-Netz `internal` (Karte EAD6332B)
+
+- Der Stack nutzt ein eigenes Overlay `internal` (`attachable`), Definition wie im Todolino-Backend (`deploy/swarm/stack.yaml`). Grund: gleiche Vorlage für beide Stacks.
+- Umstellung laufender Stacks über `update.sh --apply-stack-drift`, kein neuer Schalter und kein automatischer Proxy-Umbau. Das alte Netz `timetrack_default` bleibt liegen.

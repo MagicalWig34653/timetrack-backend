@@ -190,10 +190,10 @@ wait_ready; ok "after the failed rotation: the backend is ready" $?
 printf 'x' > "$ROOT/bad.key"
 (cd "$W" && ./settings.sh secret-rotate apns --value-file "$ROOT/bad.key") >"$ROOT/rot4.out" 2>&1; rc=$?
 [ "$rc" != 0 ] && grep -q 'PEM\|ungültig\|Schlüssel' "$ROOT/rot4.out"; ok "an invalid APNs key is refused before anything is changed ($rc)" $?
-(cd "$W" && ./settings.sh set SESSION_TTL_HOURS=200 && ./settings.sh apply) >"$ROOT/set1.out" 2>&1; rc=$?; ok "settings set + apply ($rc)" "$rc"
+(cd "$W" && ./settings.sh set SESSION_TTL_HOURS=200 && ./settings.sh apply) >"$ROOT/set1.out" 2>&1; rc=$?; ok "settings set + apply ($rc)" "$rc"; [ "$rc" = 0 ] || tail -30 "$ROOT/set1.out"
 docker service inspect timetrack_backend --format '{{json .Spec.TaskTemplate.ContainerSpec.Env}}' | grep -q 'SESSION_TTL_HOURS=200'; ok "the changed setting reached the service" $?
 got="$(attached timetrack_backend)"; case " $got " in *" timetrack_internal "*) r=0 ;; *) r=1 ;; esac; ok "after settings apply the backend stays on timetrack_internal (got: $got)" $r
-(cd "$W" && ./setup.sh --non-interactive --yes) >"$ROOT/setup1c.out" 2>&1; rc=$?; ok "setup.sh again on the running stack is idempotent ($rc)" "$rc"
+(cd "$W" && ./setup.sh --non-interactive --yes) >"$ROOT/setup1c.out" 2>&1; rc=$?; ok "setup.sh again on the running stack is idempotent ($rc)" "$rc"; [ "$rc" = 0 ] || tail -30 "$ROOT/setup1c.out"
 [ "$(docker secret ls -q | wc -l | tr -d ' ')" = 6 ]; ok "still exactly six secrets after the re-run" $?
 (cd "$W" && ./setup.sh --dry-run --non-interactive --yes) >"$ROOT/dry1.out" 2>&1; rc=$?
 [ "$rc" = 0 ] && ! grep -q 'wird angelegt' "$ROOT/dry1.out" && ! grep -q 'Datenbank-Passwort fehlt' "$ROOT/dry1.out"; ok "dry run on the existing stack shows the real plan, asks for nothing ($rc)" $?
@@ -267,8 +267,9 @@ pty "$typed" "$W" ./setup.sh >"$ROOT/old_setup.out" 2>&1; rc=$?
 ok "old state: setup.sh installs release ${OLD_RELEASE##*:} ($rc)" "$rc"; [ "$rc" = 0 ] || tail -30 "$ROOT/old_setup.out"
 got="$(attached timetrack_backend)"; [ "$got" = timetrack_default ]; ok "old state: the backend is on timetrack_default only (got: $got)" $?
 ingress_before="$(ingress_subnet)"
-# a reverse proxy running inside the Swarm: reaches the backend by service name over the stack network
-docker service create --detach=false --name proxy --network timetrack_default --no-resolve-image --entrypoint sleep "$OLD_RELEASE" 3600 >/dev/null 2>&1; ok "old state: a proxy service joins timetrack_default" $?
+# a reverse proxy running inside the Swarm: reaches the backend by service name over the stack network. It only sleeps, so the
+# image's HEALTHCHECK has to be off or the task never converges.
+docker service create --detach=false --name proxy --network timetrack_default --no-healthcheck --no-resolve-image --entrypoint sleep "$OLD_RELEASE" 3600 >/dev/null 2>&1; ok "old state: a proxy service joins timetrack_default" $?
 proxy_get() { docker exec "$(docker ps -qf label=com.docker.swarm.service.name=proxy | head -1)" curl -s -o /dev/null -w '%{http_code}' --max-time 2 http://timetrack_backend:8080/ready 2>/dev/null; }
 [ "$(proxy_get)" = 200 ]; ok "old state: the proxy reaches the backend" $?
 

@@ -268,7 +268,7 @@ Das Skript erzeugt ihn mit dem dokumentierten openssl-Verfahren: `openssl ecpara
 
 > **Dateispeicher:** Standard ohne Volumes: Dateien in der Datenbank (oder S3). Für lokale Dateiablage enthält `stack.yaml` einen auskommentierten Volume-Block (Dienst und Ende der Datei), dazu `BACKEND_PLACEMENT` auf einen festen Knoten setzen.
 
-Der Stack veröffentlicht den Port des Backends auf **jedem Swarm-Knoten** (Routing Mesh, `mode: ingress`, Standard `PUBLISHED_PORT=18080`). Jeder Knoten leitet an ein gesundes Replikat weiter, egal auf welchem Knoten es läuft. Ein vorab angelegtes Overlay-Netz ist **nicht** nötig; der Stack nutzt nur sein eigenes Standardnetz.
+Der Stack veröffentlicht den Port des Backends auf **jedem Swarm-Knoten** (Routing Mesh, `mode: ingress`, Standard `PUBLISHED_PORT=18080`). Jeder Knoten leitet an ein gesundes Replikat weiter, egal auf welchem Knoten es läuft. Ein vorab angelegtes Netz ist **nicht** nötig: der Stack legt sein eigenes Overlay-Netz `timetrack_internal` an (Name = Stack-Name + `_internal`, `attachable`). Migration, Backend und `backend-pinned` hängen daran. Der veröffentlichte Port läuft nicht darüber, sondern wie bisher über das `ingress`-Netz. Bestehende Installationen: [einmalige Umstellung](#einmalige-umstellung-auf-das-netz-timetrack_internal).
 
 - Der Reverse Proxy (außerhalb oder innerhalb von Swarm) verbindet sich mit `http://<Knoten-IP>:18080` (mehrere Knoten: als Upstream-Liste oder über eine virtuelle IP).
 - **Firewall (Pflicht):** Erlauben Sie den Port nur Ihrem Proxy. Wer ihn direkt erreicht, kann `X-Forwarded-For` fälschen und damit alle Adresszähler umgehen (siehe [Reverse Proxy und TLS](installation/proxy.md#trusted-proxy-cidrs-bestimmen)).
@@ -278,7 +278,14 @@ Der Stack veröffentlicht den Port des Backends auf **jedem Swarm-Knoten** (Rout
 docker network inspect ingress --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}'
 ```
 
-Sie können den Stack alternativ an ein gemeinsames Overlay-Netz mit einem Proxy im Swarm hängen. Dafür ergänzen Sie im Stack ein externes Netz und `networks:` am Dienst; das ist nicht die Voreinstellung und nicht erprobt.
+Läuft der Proxy als Dienst im selben Swarm, kann er statt des veröffentlichten Ports das Stack-Netz nutzen:
+
+```sh
+docker service update --network-add timetrack_internal <proxy-dienst>   # dauerhaft auch in dessen Stack-Datei eintragen
+docker network inspect timetrack_internal --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}'   # für TRUSTED_PROXY_CIDRS
+```
+
+Ziel im Proxy ist dann `http://timetrack_backend:8080`, und `TRUSTED_PROXY_CIDRS` ist das Subnetz von `timetrack_internal` (nicht das von `ingress`). Hängen weitere Container in diesem Netz, vertraut das Backend auch ihnen. Ein eigenes Netz nur zwischen Proxy und Backend geht per Overlay (`override.example.yaml`, `networks: [proxy]`, zusätzlich zu `internal`).
 
 ## 6. Variablen eintragen (`.env`)
 
@@ -456,6 +463,30 @@ PWA aktualisieren: Die PWA ist Teil des Images, ein Update ist ein neues Image-T
 
 **Hinweis zum Update auf Vertrag 0.43.0 (SEC-15b):** Das Sitzungscookie heißt bei HTTPS jetzt `__Host-tt_session`; alle Nutzer müssen sich einmalig neu anmelden (kein Datenverlust, Sitzungen unter dem alten Namen werden bewusst nicht mehr akzeptiert). Native Apps benötigen die passende App-Version. Der Reverse Proxy darf `Set-Cookie` nicht umschreiben (`Domain`/`Path`).
 
+### Einmalige Umstellung auf das Netz `timetrack_internal`
+
+Betrifft jede Swarm-Installation, die vor dem 30.12.2026 eingerichtet wurde. Bisher hingen die Dienste im Standardnetz `timetrack_default`, neu in `timetrack_internal`. Docker ersetzt dabei die Netzzuordnung der Dienste und startet alle Backend-Replikate nacheinander neu.
+
+**Was das für die Erreichbarkeit heißt**
+
+| Weg des Proxys zum Backend | Unterbrechung | `TRUSTED_PROXY_CIDRS` |
+|---|---|---|
+| veröffentlichter Port (`<Knoten-IP>:18080`, Standard) | kurz; das neue Replikat startet, bevor das alte endet. Messwert siehe unten | unverändert (`ingress`-Netz) |
+| Proxy als Dienst im Swarm in `timetrack_default` | **ab dem Deploy, bis der Proxy in `timetrack_internal` hängt** | neu: Subnetz von `timetrack_internal` |
+
+Trotzdem ein ruhiges Zeitfenster wählen. Umgestellt wird bei **jedem** Stack-Deploy mit der neuen `stack.yaml`, also auch durch `settings.sh apply` oder `setup.sh`, nicht nur durch `update.sh`.
+
+**Schritte**
+
+1. Sicherung (Abschnitt 14) und neue Deploy-Dateien holen (`git pull --ff-only` im Deploy-Verzeichnis).
+2. Eigene `override.yaml` prüfen: Ein Eintrag für das Netz `default` (etwa ein umbenanntes externes Netz für Proxy oder Datenbank) gilt für die Dienste **nicht mehr**. Dann das Netz am Dienst nennen (`networks: [<name>]`).
+3. `./update.sh --apply-stack-drift`. Ohne diesen Schalter bricht `update.sh` mit „Netzwerkzuordnungen weichen ab“ ab und ändert nichts.
+4. Nur Proxy im Swarm: `docker service update --network-add timetrack_internal <proxy-dienst>` (auch in der Stack-Datei des Proxys eintragen), Subnetz in `TRUSTED_PROXY_CIDRS` setzen (Abschnitt 5), dann `./settings.sh apply`.
+5. Prüfen: `./update.sh --status` meldet keine Drift, `https://<domain>/ready` antwortet mit 200.
+6. Optional, wenn nichts mehr daran hängt: `docker network rm timetrack_default` (Docker entfernt das alte Netz nicht selbst).
+
+`./update.sh --rollback` setzt nur das Image zurück; das Netz bleibt `timetrack_internal`.
+
 ## 14. Backup und Restore
 
 Verbindliche Beschreibung, Archivformat, Nachweise: [BETRIEB.md](BETRIEB.md) Abschnitte 1 bis 4. Kurzfassung für diese Installation:
@@ -520,7 +551,7 @@ Ausgelagert auf die Seite **[Probleme und Lösungen](installation/probleme.md)**
 1. [ ] DNS `timetrack.example.org` zeigt auf den Proxy; Zertifikat gültig (`curl -I https://timetrack.example.org/`).
 2. [ ] MariaDB: Datenbank und Benutzer angelegt, TLS-Verbindung getestet ([Eigene MariaDB](installation/mariadb.md)).
 3. [ ] Secrets angelegt (`docker secret ls` zeigt drei bis fünf `tt_*`), Schlüssel gesichert (Abschnitt 4).
-4. [ ] Overlay-Netz vorhanden, Proxy daran angeschlossen; Subnetz in `TRUSTED_PROXY_CIDRS` (Abschnitte 5, 9).
+4. [ ] Proxy erreicht das Backend (veröffentlichter Port oder, als Dienst im Swarm, `timetrack_internal`); passendes Subnetz in `TRUSTED_PROXY_CIDRS` (Abschnitte 5, 9).
 5. [ ] `.env` ausgefüllt; `docker stack config -c stack.yaml` ohne Fehler (Abschnitte 6, 7).
 6. [ ] Image enthält die PWA (`docker run --rm --entrypoint ls IMAGE /srv/pwa` zeigt `index.html`); keine Volumes, keine Knotenbindung nötig.
 7. [ ] Migrationsjob `Complete`, Backend `healthy`, `/ready` = 200 (Abschnitt 7).
@@ -547,4 +578,4 @@ deploy/swarm/update.sh --apply-stack-drift --tag sha-6c074f7
 
 Ohne `--apply-stack-drift` bricht das Update bei Drift vor Änderungen ab, auch mit `--yes` oder `--force`. Der explizite Abgleich nutzt denselben Stack-Deploy wie die Wiederherstellung des Migrationsdienstes, erhält das laufende Backend-Image inklusive Digest und die laufende Replikazahl und wartet mit der Rollout-Zeitgrenze. Danach folgt der normale Migrations-/Image-Ablauf; bei `--skip-migrate` wird nur die Migration übersprungen. Stack-Deploy betrifft auch andere Dienste sowie Ports, Mounts und sonstige Overlay-Einstellungen. Vorher sichern. Die `.env.bak` sichert das Image, kein vollständiger Konfigurations-Rollback.
 
-Eine abweichende Replikazahl wird bewusst nur gemeldet und bleibt erhalten: `.env`/Overlay nachziehen oder separat skalieren, sonst meldet `--status` weiter Drift. Netzwerk-Aliasse, Treibereinstellungen, Configs, Ports und Mounts gehören nicht zum Driftvergleich. Secret-Inhalte werden weder gelesen noch verglichen; Secrets sind unveränderlich, Rotation erfolgt über neue Namen. Benutzerdefinierte Secret-Namen müssen existieren; `--add-only` erstellt die Standardplatzhalter, keine beliebigen Namen. Nicht replizierte Backend-Dienste und unlesbare Konfigurationen führen zum Abbruch. Echt-Swarm-Prüfung bleibt offen.
+Eine abweichende Replikazahl wird bewusst nur gemeldet und bleibt erhalten: `.env`/Overlay nachziehen oder separat skalieren, sonst meldet `--status` weiter Drift. Netzwerk-Aliasse, Treibereinstellungen, Configs, Ports und Mounts gehören nicht zum Driftvergleich. Secret-Inhalte werden weder gelesen noch verglichen; Secrets sind unveränderlich, Rotation erfolgt über neue Namen. Benutzerdefinierte Secret-Namen müssen existieren; `--add-only` erstellt die Standardplatzhalter, keine beliebigen Namen. Nicht replizierte Backend-Dienste und unlesbare Konfigurationen führen zum Abbruch. Den Netzabgleich prüft der Swarm-Test in Actions (`.github/workflows/swarm.yml`).
