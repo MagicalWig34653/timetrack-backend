@@ -12,7 +12,8 @@
 # Examples (uncomment and adapt; replace the empty `backend: {}` below when you use them):
 #   services:
 #     backend:
-#       networks: [proxy]                              # attach to an existing overlay network of the reverse proxy
+#       networks: [proxy]                              # additionally attach to an existing overlay network of the reverse proxy
+#                                                      # (stack.yaml already puts the backend on `internal`)
 #       deploy:
 #         labels: ["example.label=timetrack"]          # labels for reverse proxy auto-discovery
 #         resources:

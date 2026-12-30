@@ -32,6 +32,7 @@ services:
   migrate:
     image: ${TIMETRACK_IMAGE:?set TIMETRACK_IMAGE}
     command: ["migrate", "--yes", "--env", "production"]
+    networks: [internal]
     # Least privilege: only database access; no storage, push or mail keys.
     environment:
       DATABASE_DRIVER: mariadb
@@ -65,6 +66,7 @@ services:
   backend: &backend
     image: ${TIMETRACK_IMAGE:?set TIMETRACK_IMAGE}
     # Default command of the image: serve --env production --hostname 0.0.0.0 --port 8080
+    networks: [internal]
     environment:
       # ---- Database (existing MariaDB, not part of this stack) ----
       DATABASE_DRIVER: mariadb                                  # fixed: SQLite is not supported in a Swarm
@@ -250,6 +252,14 @@ services:
 # OPTIONAL (only with the local-path file storage above):
 # volumes:
 #   timetrack-files:
+
+# The stack's own network (stack name prefix: timetrack_internal). Attachable, so a reverse proxy or a debug container can
+# join it (docker network connect / --network-add) and reach the backend as http://backend:8080. The published port above
+# does not use it: the routing mesh arrives from the `ingress` network.
+networks:
+  internal:
+    driver: overlay
+    attachable: true
 
 # All six secrets must exist in the Swarm (setup.sh creates them; it also adopts the old tt_* names of an existing stack). The names
 # are set through the env file `.env` (SECRET_*_NAME): Docker secrets are immutable, so `settings.sh secret-rotate` creates a new one under a
