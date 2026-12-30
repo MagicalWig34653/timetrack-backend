@@ -474,6 +474,8 @@ Betrifft jede Swarm-Installation, die vor dem 30.12.2026 eingerichtet wurde. Bis
 | veröffentlichter Port (`<Knoten-IP>:18080`, Standard) | kurz; das neue Replikat startet, bevor das alte endet. Messwert siehe unten | unverändert (`ingress`-Netz) |
 | Proxy als Dienst im Swarm in `timetrack_default` | **ab dem Deploy, bis der Proxy in `timetrack_internal` hängt** | neu: Subnetz von `timetrack_internal` |
 
+Messwert (Swarm-Test in Actions, ein Replikat, Update von 0.2.0, 30.12.2026): 312 Anfragen im Abstand von 0,5 s an den veröffentlichten Port während des Updates, jede mit 200 beantwortet. Ein echter Server kann abweichen.
+
 Trotzdem ein ruhiges Zeitfenster wählen. Umgestellt wird bei **jedem** Stack-Deploy mit der neuen `stack.yaml`, also auch durch `settings.sh apply` oder `setup.sh`, nicht nur durch `update.sh`.
 
 **Schritte**
