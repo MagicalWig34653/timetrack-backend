@@ -244,7 +244,7 @@ wait_ready; ok "step 8: the backend is ready after the deploy with the new file"
 [ "$(docker secret inspect tt_storage_secret_key --format '{{.ID}}')" = "$old_storage_id" ]; ok "step 8: the storage secret is still the old one" $?
 (cd "$W" && ./update.sh --status --no-self-check) >"$ROOT/status3.out" 2>&1
 # The public URL of the example domain is not reachable from here, so only the two public-URL problems may remain.
-grep -q 'Keine Konfigurationsdrift' "$ROOT/status3.out" && grep -q 'Ergebnis: 2 Problem' "$ROOT/status3.out"; ok "step 8: update.sh --status reports no drift (only the unreachable public URL)" $?
+grep -q 'Keine Konfigurationsdrift' "$ROOT/status3.out" && grep -q 'Ergebnis: 2 Problem' "$ROOT/status3.out"; rc=$?; ok "step 8: update.sh --status reports no drift (only the unreachable public URL)" "$rc"; [ "$rc" = 0 ] || cat "$ROOT/status3.out"
 (cd "$W" && ./setup.sh --non-interactive --yes) >"$ROOT/mig_again.out" 2>&1; rc=$?; ok "setup.sh again on the migrated stack is idempotent ($rc)" "$rc"
 
 echo "# scenario 3: update of a running installation without an own stack network (update.sh, settings.sh, rollback)"
