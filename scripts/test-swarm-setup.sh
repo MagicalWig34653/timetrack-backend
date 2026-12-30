@@ -56,6 +56,13 @@ settle() { # waits until the migration task has ended and no rolling update of t
   return 1
 }
 
+# A run that ends while the migration task is still starting keeps its deploy lock (lock_finish). As an operator would:
+# wait for the task, then release the orphaned lock, before the next deploy command.
+release_left_lock() {
+  settle
+  if docker config rm timetrack_deployment-lock >/dev/null 2>&1; then echo "  info: released the deploy lock the previous run left behind"; fi
+}
+
 attached() { # service: the names of the networks the service is attached to, space separated
   local id
   for id in $(docker service inspect "$1" --format '{{range .Spec.TaskTemplate.Networks}}{{.Target}} {{end}}' 2>/dev/null); do
@@ -188,10 +195,7 @@ grep -q 'ist entfernt' "$ROOT/rot5.out" && ! grep -q 'ein Dienst nutzt es noch' 
 [ "$(sed -n 's/^SECRET_DB_PASSWORD_NAME=//p' "$ENVF")" = "$BEFORE_DB" ]; ok "wrong database password in a rotation: .env names the old secret again" $?
 [ "$(docker secret ls -q | wc -l | tr -d ' ')" = 6 ]; ok "wrong database password in a rotation: exactly six secrets remain (the new one is gone)" $?
 wait_ready; ok "wrong database password in a rotation: the old backend is still ready" $?
-# The failed run keeps its deploy lock when the migration task is still starting at its end (lock_finish). As an operator
-# would: wait for the task, then release the orphaned lock.
-settle
-if docker config rm timetrack_deployment-lock >/dev/null 2>&1; then echo "  info: released the deploy lock the failed rotation left behind"; fi
+release_left_lock
 pty "" "$W" ./setup.sh --dry-run >"$ROOT/after_bad_dry.out" 2>&1; rc=$?
 [ "$rc" = 0 ] && ! grep -q 'läuft nicht' "$ROOT/after_bad_dry.out" && ! grep -q 'Datenbank-Passwort (Eingabe' "$ROOT/after_bad_dry.out" && [ "$(grep -c 'vorhanden, unverändert' "$ROOT/after_bad_dry.out")" = 6 ]; ok "after the failed rotation: setup.sh --dry-run on the running stack asks for no password ($rc)" $?
 [ "$rc" = 0 ] || tail -20 "$ROOT/after_bad_dry.out"
@@ -204,9 +208,11 @@ wait_ready; ok "after the failed rotation: the backend is ready" $?
 printf 'x' > "$ROOT/bad.key"
 (cd "$W" && ./settings.sh secret-rotate apns --value-file "$ROOT/bad.key") >"$ROOT/rot4.out" 2>&1; rc=$?
 [ "$rc" != 0 ] && grep -q 'PEM\|ungültig\|Schlüssel' "$ROOT/rot4.out"; ok "an invalid APNs key is refused before anything is changed ($rc)" $?
+release_left_lock
 (cd "$W" && ./settings.sh set SESSION_TTL_HOURS=200 && ./settings.sh apply) >"$ROOT/set1.out" 2>&1; rc=$?; ok "settings set + apply ($rc)" "$rc"; [ "$rc" = 0 ] || tail -30 "$ROOT/set1.out"
 docker service inspect timetrack_backend --format '{{json .Spec.TaskTemplate.ContainerSpec.Env}}' | grep -q 'SESSION_TTL_HOURS=200'; ok "the changed setting reached the service" $?
 got="$(attached timetrack_backend)"; case " $got " in *" timetrack_internal "*) r=0 ;; *) r=1 ;; esac; ok "after settings apply the backend stays on timetrack_internal (got: $got)" $r
+release_left_lock
 (cd "$W" && ./setup.sh --non-interactive --yes) >"$ROOT/setup1c.out" 2>&1; rc=$?; ok "setup.sh again on the running stack is idempotent ($rc)" "$rc"; [ "$rc" = 0 ] || tail -30 "$ROOT/setup1c.out"
 [ "$(docker secret ls -q | wc -l | tr -d ' ')" = 6 ]; ok "still exactly six secrets after the re-run" $?
 (cd "$W" && ./setup.sh --dry-run --non-interactive --yes) >"$ROOT/dry1.out" 2>&1; rc=$?
@@ -311,8 +317,10 @@ code="$(proxy_get)"; [ "$code" = 200 ]; ok "update: after joining timetrack_inte
 echo "  info: subnets now: default=$(docker network inspect timetrack_default --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}') internal=$(docker network inspect timetrack_internal --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}') ingress=$(ingress_subnet)"
 (cd "$W" && ./update.sh --status --no-self-check) >"$ROOT/upd_status.out" 2>&1
 grep -q 'Keine Konfigurationsdrift' "$ROOT/upd_status.out"; ok "update: update.sh --status reports no drift" $?
+release_left_lock
 (cd "$W" && ./settings.sh set SESSION_TTL_HOURS=200 && ./settings.sh apply) >"$ROOT/upd_set.out" 2>&1; rc=$?; ok "update: settings set + apply ($rc)" "$rc"
 docker service inspect timetrack_backend --format '{{json .Spec.TaskTemplate.ContainerSpec.Env}}' | grep -q 'SESSION_TTL_HOURS=200' && [ "$(attached timetrack_backend)" = timetrack_internal ]; ok "update: the changed setting reached the service, network unchanged" $?
+release_left_lock
 (cd "$W" && ./update.sh --rollback --yes --no-self-check) >"$ROOT/rollback.out" 2>&1; rc=$?
 ok "update.sh --rollback ($rc)" "$rc"; [ "$rc" = 0 ] || tail -30 "$ROOT/rollback.out"
 docker service inspect timetrack_backend --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' | grep -q ":${OLD_RELEASE##*:}\(@\|$\)"; ok "rollback: the backend runs ${OLD_RELEASE##*:} again" $?
