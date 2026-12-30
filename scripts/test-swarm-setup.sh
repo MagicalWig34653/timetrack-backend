@@ -46,6 +46,16 @@ start_swarm() { # publishes the Docker API on a random loopback port and the sta
 http() { curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$@"; }
 wait_ready() { for _ in $(seq 1 60); do [ "$(http http://127.0.0.1:18080/ready)" = 200 ] && return 0; sleep 2; done; return 1; }
 
+settle() { # waits until the migration task has ended and no rolling update of the backend runs
+  for _ in $(seq 1 90); do
+    case "$(docker service ps timetrack_migrate --format '{{.CurrentState}}' 2>/dev/null | head -n 1)" in Complete*|Failed*|Rejected*|Shutdown*)
+      [ "$(docker service inspect timetrack_backend --format '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' 2>/dev/null)" != updating ] && return 0 ;;
+    esac
+    sleep 2
+  done
+  return 1
+}
+
 attached() { # service: the names of the networks the service is attached to, space separated
   local id
   for id in $(docker service inspect "$1" --format '{{range .Spec.TaskTemplate.Networks}}{{.Target}} {{end}}' 2>/dev/null); do
@@ -178,6 +188,10 @@ grep -q 'ist entfernt' "$ROOT/rot5.out" && ! grep -q 'ein Dienst nutzt es noch' 
 [ "$(sed -n 's/^SECRET_DB_PASSWORD_NAME=//p' "$ENVF")" = "$BEFORE_DB" ]; ok "wrong database password in a rotation: .env names the old secret again" $?
 [ "$(docker secret ls -q | wc -l | tr -d ' ')" = 6 ]; ok "wrong database password in a rotation: exactly six secrets remain (the new one is gone)" $?
 wait_ready; ok "wrong database password in a rotation: the old backend is still ready" $?
+# The failed run keeps its deploy lock when the migration task is still starting at its end (lock_finish). As an operator
+# would: wait for the task, then release the orphaned lock.
+settle
+if docker config rm timetrack_deployment-lock >/dev/null 2>&1; then echo "  info: released the deploy lock the failed rotation left behind"; fi
 pty "" "$W" ./setup.sh --dry-run >"$ROOT/after_bad_dry.out" 2>&1; rc=$?
 [ "$rc" = 0 ] && ! grep -q 'läuft nicht' "$ROOT/after_bad_dry.out" && ! grep -q 'Datenbank-Passwort (Eingabe' "$ROOT/after_bad_dry.out" && [ "$(grep -c 'vorhanden, unverändert' "$ROOT/after_bad_dry.out")" = 6 ]; ok "after the failed rotation: setup.sh --dry-run on the running stack asks for no password ($rc)" $?
 [ "$rc" = 0 ] || tail -20 "$ROOT/after_bad_dry.out"
@@ -241,6 +255,7 @@ grep -q "^Env-Datei: *$ENVF\|^Env-Datei: .*timetrack-deploy2/\.env" "$ROOT/statu
 # step 8: deploy with the new file (the guide exports the .env first); the image stays the one that runs
 ( cd "$W" && with_env docker stack deploy --with-registry-auth --resolve-image never -c stack.yaml timetrack ) >"$ROOT/mig_deploy.out" 2>&1; ok "step 8: docker stack deploy with the new stack.yaml" $?
 wait_ready; ok "step 8: the backend is ready after the deploy with the new file" $?
+settle # stack deploy returns before the rolling update has finished; --status would report it as running
 [ "$(docker secret inspect tt_storage_secret_key --format '{{.ID}}')" = "$old_storage_id" ]; ok "step 8: the storage secret is still the old one" $?
 (cd "$W" && ./update.sh --status --no-self-check) >"$ROOT/status3.out" 2>&1
 # The public URL of the example domain is not reachable from here, so only the two public-URL problems may remain.
