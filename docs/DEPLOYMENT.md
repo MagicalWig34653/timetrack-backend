@@ -476,7 +476,7 @@ Betrifft jede Swarm-Installation, die vor dem 30.12.2026 eingerichtet wurde. Bis
 
 Messwert (Swarm-Test in Actions, ein Replikat, Update von 0.2.0, 30.12.2026): 312 Anfragen im Abstand von 0,5 s an den veröffentlichten Port während des Updates, jede mit 200 beantwortet. Ein echter Server kann abweichen.
 
-Messwert Proxy als Dienst im Swarm (Wegwerf-Swarm, ein Knoten, Update von 0.2.0, 30.12.2026): **162 s** ohne Antwort über den Proxy. Er war wieder da, weil Schritt 4 direkt nach dem Ende von `update.sh` lief; wer Schritt 4 später ausführt, ist entsprechend länger nicht erreichbar.
+Messwert Proxy als Dienst im Swarm (Wegwerf-Swarm, ein Knoten, Update von 0.2.0, 30.12.2026): **162 s** ohne Antwort über den Proxy. Schritt 4 lief dabei direkt nach dem Ende von `update.sh`; wer ihn später ausführt, ist entsprechend länger nicht erreichbar.
 
 Trotzdem ein ruhiges Zeitfenster wählen. Umgestellt wird bei **jedem** Stack-Deploy mit der neuen `stack.yaml`, also auch durch `settings.sh apply` oder `setup.sh`, nicht nur durch `update.sh`.
 
