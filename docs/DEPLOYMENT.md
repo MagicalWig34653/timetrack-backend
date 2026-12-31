@@ -177,7 +177,7 @@ Das Image-Tag aus Schritt 1 notiert zu haben genügt, um jederzeit auf den alten
 2. Die `image:`-Zeilen: in `stack.yaml` kommen sie aus `TIMETRACK_IMAGE` (kein fester Tag in der Datei).
 3. `ports:` (Port, `mode: ingress` oder `host`) und `PUBLISHED_PORT`, die Firewallregel und `TRUSTED_PROXY_CIDRS` (Abschnitt 9).
 4. `deploy:` (Replikas, `placement.constraints`, Ressourcenlimits, `update_config`, `rollback_config`, `restart_policy`) und die Healthcheck-Zeilen.
-5. `networks:` und `volumes:` (die offizielle Datei hat keine eigenen Netzwerke und keine Volumes; ein Volume für lokalen Dateispeicher steht als auskommentierter Block bereit).
+5. `networks:` und `volumes:` (die offizielle Datei hat genau ein eigenes Overlay-Netz `internal`, im Swarm `timetrack_internal`, und keine Volumes; ein Volume für lokalen Dateispeicher steht als auskommentierter Block bereit).
 6. Namen der Secrets (`tt_*`; bei einem anderen `--prefix` beim Anlegen müssen die Namen in Stack- oder Overlay-Datei dazu passen).
 7. Zeilen, die der Vergleich als „nur in der alten Datei“ meldet, ob sie noch gebraucht werden (ältere Fassungen enthielten Übergangslösungen).
 8. In der `.env`: `TIMETRACK_IMAGE`, `PUBLIC_BASE_URL`, `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`, `DB_HOST`, außerdem `VAPID_SUBJECT` (sonst bleibt Web Push aus), die APNs-/SMTP-/OIDC-Zeilen laut Vorschlag, `PWA_CSP_MODE` (Standard `enforce`) und `TRUSTED_PROXY_CIDRS`.
@@ -472,9 +472,11 @@ Betrifft jede Swarm-Installation, die vor dem 30.12.2026 eingerichtet wurde. Bis
 | Weg des Proxys zum Backend | Unterbrechung | `TRUSTED_PROXY_CIDRS` |
 |---|---|---|
 | veröffentlichter Port (`<Knoten-IP>:18080`, Standard) | kurz; das neue Replikat startet, bevor das alte endet. Messwert siehe unten | unverändert (`ingress`-Netz) |
-| Proxy als Dienst im Swarm in `timetrack_default` | **ab dem Deploy, bis der Proxy in `timetrack_internal` hängt** | neu: Subnetz von `timetrack_internal` |
+| Proxy als Dienst im Swarm in `timetrack_default` | **ab dem Deploy, bis der Proxy in `timetrack_internal` hängt (Schritt 4): gemessen 162 s, also knapp 3 Minuten** | neu: Subnetz von `timetrack_internal` |
 
 Messwert (Swarm-Test in Actions, ein Replikat, Update von 0.2.0, 30.12.2026): 312 Anfragen im Abstand von 0,5 s an den veröffentlichten Port während des Updates, jede mit 200 beantwortet. Ein echter Server kann abweichen.
+
+Messwert Proxy als Dienst im Swarm (Wegwerf-Swarm, ein Knoten, Update von 0.2.0, 30.12.2026): **162 s** ohne Antwort über den Proxy. Er war wieder da, weil Schritt 4 direkt nach dem Ende von `update.sh` lief; wer Schritt 4 später ausführt, ist entsprechend länger nicht erreichbar.
 
 Trotzdem ein ruhiges Zeitfenster wählen. Umgestellt wird bei **jedem** Stack-Deploy mit der neuen `stack.yaml`, also auch durch `settings.sh apply` oder `setup.sh`, nicht nur durch `update.sh`.
 
@@ -484,8 +486,18 @@ Trotzdem ein ruhiges Zeitfenster wählen. Umgestellt wird bei **jedem** Stack-De
 2. Eigene `override.yaml` prüfen: Ein Eintrag für das Netz `default` (etwa ein umbenanntes externes Netz für Proxy oder Datenbank) gilt für die Dienste **nicht mehr**. Dann das Netz am Dienst nennen (`networks: [<name>]`).
 3. `./update.sh --apply-stack-drift`. Ohne diesen Schalter bricht `update.sh` mit „Netzwerkzuordnungen weichen ab“ ab und ändert nichts.
 4. Nur Proxy im Swarm: `docker service update --network-add timetrack_internal <proxy-dienst>` (auch in der Stack-Datei des Proxys eintragen), Subnetz in `TRUSTED_PROXY_CIDRS` setzen (Abschnitt 5), dann `./settings.sh apply`.
-5. Prüfen: `./update.sh --status` meldet keine Drift, `https://<domain>/ready` antwortet mit 200.
-6. Optional, wenn nichts mehr daran hängt: `docker network rm timetrack_default` (Docker entfernt das alte Netz nicht selbst).
+5. Prüfen:
+   - `./update.sh --status` meldet „Keine Konfigurationsdrift“.
+   - Auf einem Knoten: `curl -fsS http://127.0.0.1:18080/ready` (Port = `PUBLISHED_PORT`) antwortet mit `{"status":"ok"}`.
+   - Durch den Proxy: `https://<domain>/` im Browser öffnen und anmelden.
+
+   `https://<domain>/ready` und `/health` antworten mit 404, wenn der Proxy sie wie in der [Proxy-Anleitung](installation/proxy.md) nicht öffentlich weiterreicht. `./update.sh --status` meldet dann zu beiden Adressen „antwortet nicht mit 2xx“, zählt 2 Probleme und endet mit Fehlercode. Das ist in diesem Fall erwartet.
+6. Optional: das alte Netz entfernen (Docker tut das nicht selbst). Ein Proxy im Swarm hängt nach Schritt 4 noch darin, sonst scheitert der letzte Befehl mit „is in use by service“. Deshalb zuerst den Proxy lösen (auch in dessen Stack-Datei streichen; der Proxy startet dabei neu):
+
+   ```sh
+   docker service update --network-rm timetrack_default <proxy-dienst>   # nur Proxy im Swarm
+   docker network rm timetrack_default
+   ```
 
 `./update.sh --rollback` setzt nur das Image zurück; das Netz bleibt `timetrack_internal`.
 
