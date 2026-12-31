@@ -1,5 +1,7 @@
 # Aktueller Projektstand
 
+**NETZ-ANLEITUNG NACHGEBESSERT (31.12.2026, Karte EAD6332B):** Befunde B1 bis B6 der Abnahme f-fb0551d3 in der Doku behoben (Dauer für Proxy im Swarm, Prüfschritte passend zur Proxy-Anleitung, alte Netzangaben). Nur Doku, kein Server-Deploy.
+
 **SWARM-NETZ (30.12.2026, Karte EAD6332B, PR #44):** Der Stack nutzt das eigene Overlay `timetrack_internal` (Definition wie Todolino); Umstellung laufender Stacks mit `update.sh --apply-stack-drift`, Schritte und Unterbrechung in `docs/DEPLOYMENT.md`. Neuer Swarm-Test in Actions (`swarm.yml`). Kein Server-Deploy. Nebenfund, offen: Endet `setup.sh` oder `settings.sh` während die Migration noch startet, bleibt die Deploy-Sperre liegen und muss von Hand freigegeben werden.
 
 **DEPLOY-OPS (22.12.2026, Karte F5146803, Branch `brain/deploy-scripts-f5146803`):** Deploy-Sperre clusterweit (`deploy/swarm/lock.sh`, Swarm-Config; `setup.sh`, `settings.sh`, `update.sh` 2.8.0), `scripts/backup.sh`/`restore.sh` im Branch `deploy`, Container-Modus mit `MARIADB_ROOT_PASSWORD_FILE`, APNs-Schlüssel wird am Stück verdeckt gelesen. Was aus der Todolino-Vorlage bewusst nicht kommt: [Entscheidungen](entscheidungen.md). Tests: `test-update.sh`, `test-setup.sh`, neu `test-deploy-ops.sh`. Kein Deploy.

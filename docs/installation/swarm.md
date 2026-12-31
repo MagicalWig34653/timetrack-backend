@@ -38,7 +38,7 @@ Prüfen: `./settings.sh show` zeigt Secrets (ohne Werte) und Einstellungen.
 ## 4. Wichtig nach dem Einrichten
 
 - **Pflicht:** `PUBLISHED_PORT` (Standard `18080`) ist über das Routing-Mesh auf **jedem Knoten** erreichbar. Öffne ihn per Firewall nur für den Reverse Proxy. Sonst kann jeder `X-Forwarded-For` fälschen (hinter dem Mesh sieht das Backend jede Verbindung mit einer `ingress`-Adresse und glaubt dem Header), und alle Adresszähler (Anmeldung, Wiederherstellung, Links) sind wirkungslos. Prüfschritt: [Betrieb](../BETRIEB.md), Abschnitt 6, Schritt 4.
-- `TRUSTED_PROXY_CIDRS` ist **Pflicht** und das Subnetz des `ingress`-Netzes (nur zusammen mit der Firewall oben; ohne Eintrag teilen sich alle Clients eine Adresssperre):
+- `TRUSTED_PROXY_CIDRS` ist **Pflicht** und beim Weg über den veröffentlichten Port das Subnetz des `ingress`-Netzes (nur zusammen mit der Firewall oben; ohne Eintrag teilen sich alle Clients eine Adresssperre). Ausnahme: Ein Proxy als Dienst im Swarm, der `http://timetrack_backend:8080` anspricht, braucht stattdessen das Subnetz von `timetrack_internal` ([Port und Netzwerk](../DEPLOYMENT.md#5-port-und-netzwerk)).
 
   ```sh
   docker network inspect ingress --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}'

@@ -74,3 +74,8 @@ Diese Datei hält nur kurze Einträge (Datum, Entscheidung, Grund), die keinen e
 
 - Der Stack nutzt ein eigenes Overlay `internal` (`attachable`), Definition wie im Todolino-Backend (`deploy/swarm/stack.yaml`). Grund: gleiche Vorlage für beide Stacks.
 - Umstellung laufender Stacks über `update.sh --apply-stack-drift`, kein neuer Schalter und kein automatischer Proxy-Umbau. Das alte Netz `timetrack_default` bleibt liegen.
+
+## 31.12.2026: Netzumstellung, Prüfschritt und Unterbrechung (Abnahme f-fb0551d3)
+
+- Geprüft wird die Bereitschaft am Knoten über den veröffentlichten Port, durch den Proxy nur die Oberfläche. Grund: Die Proxy-Anleitung sperrt `/ready` und `/health` öffentlich; `update.sh --status` meldet dann zwei erwartete Probleme (Skript unverändert, `deploy/swarm/**` nicht angefasst).
+- Für einen Proxy im Swarm nennt die Doku den Messwert 162 s. Grund: Ohne Größenordnung kann der Betreiber kein Zeitfenster wählen.
