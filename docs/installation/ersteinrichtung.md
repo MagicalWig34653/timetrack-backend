@@ -9,10 +9,10 @@ Beispieldomain: `timetrack.example.org`. Jeder Schritt endet mit einer **Prüfen
 ## 1. Läuft der Server?
 
 ```sh
-curl -fsS https://timetrack.example.org/ready
+curl -fsS http://127.0.0.1:18080/ready
 ```
 
-Ohne Proxy direkt am Server: `curl -fsS http://127.0.0.1:18080/ready` (im Swarm auf einem Knoten, `PUBLISHED_PORT`). `/health` und `/ready` sollten **nicht** öffentlich über den Proxy erreichbar sein; teste von dort, wo es erlaubt ist.
+Den Befehl am Server ausführen (im Swarm auf einem Knoten, Port = `PUBLISHED_PORT`). `/health` und `/ready` sollten **nicht** öffentlich über den Proxy erreichbar sein.
 
 **Prüfen:** Antwort mit Status 200 und `{"status":"ok"}`. Bei 503 ist die Migration nicht fertig oder die Datenbank nicht erreichbar: [Probleme und Lösungen](probleme.md).
 

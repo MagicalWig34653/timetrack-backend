@@ -13,7 +13,7 @@ Kurzfassung: **erst sichern, dann die Migration mit dem neuen Image ausführen, 
 - Migrationen sind **additiv** (Hinzufügen, nicht Entfernen oder Umbenennen). Dadurch läuft die alte Version kurz mit dem neuen Schema weiter, etwa während eines Rolling-Updates oder nach einem Rollback.
 - Ein „Complete" beim Migrations-Job gilt nur für das Image, mit dem er lief. Bei einer neuen Version muss er **erneut** laufen.
 
-**Einmalige Netzumstellung (Swarm, Stand 30.12.2026):** Der Stack nutzt jetzt das Netz `timetrack_internal`. `update.sh` verlangt dafür einmal `--apply-stack-drift`; dabei gibt es eine kurze Unterbrechung, und ein Proxy im Swarm braucht das neue Netz und dessen Subnetz. Vorher lesen: [Umstellung](DEPLOYMENT.md#einmalige-umstellung-auf-das-netz-timetrack_internal).
+**Einmalige Netzumstellung (Swarm, Stand 30.12.2026):** Der Stack nutzt jetzt das Netz `timetrack_internal`. `update.sh` verlangt dafür einmal `--apply-stack-drift`; über den veröffentlichten Port gab es im Messlauf keinen Ausfall. **Ein Proxy als Dienst im Swarm erreicht das Backend dagegen nicht, bis er im neuen Netz hängt: gemessen 162 s, also knapp 3 Minuten.** Er braucht das neue Netz und dessen Subnetz. Vorher lesen: [Umstellung](DEPLOYMENT.md#einmalige-umstellung-auf-das-netz-timetrack_internal).
 
 **Einmaliger Sitzungsverlust (Vertrag 0.43.0, SEC-15b):** Beim Update auf diese Version melden sich alle Nutzer neu an, weil das Sitzungscookie bei HTTPS nun `__Host-tt_session` heißt. Das ist beabsichtigt und kein Fehler; Daten bleiben erhalten.
 
@@ -84,7 +84,7 @@ docker service inspect timetrack_backend --format '{{.Spec.TaskTemplate.Containe
 
 ## Prüfen
 
-- `https://deine-domain/ready` antwortet mit `{"status":"ok"}`.
+- Bereitschaft: im Swarm auf einem Knoten, bei Compose am Server: `curl -fsS http://127.0.0.1:18080/ready` (Port = `PUBLISHED_PORT`) antwortet mit `{"status":"ok"}`. Über die öffentliche Adresse ist `/ready` nach der [Proxy-Anleitung](installation/proxy.md) gesperrt (404); dort `https://deine-domain/` öffnen und anmelden.
 - `docker service ps timetrack_backend` zeigt die neue Version als `Running`, die alte als `Shutdown`.
 - Die PWA ist Teil des Images: Browser und Service Worker holen die neue Oberfläche beim nächsten Besuch, eine installierte PWA nach dem nächsten Start (Seite einmal neu laden).
 
