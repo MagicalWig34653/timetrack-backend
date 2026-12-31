@@ -491,7 +491,7 @@ Trotzdem ein ruhiges Zeitfenster wählen. Umgestellt wird bei **jedem** Stack-De
    - Auf einem Knoten: `curl -fsS http://127.0.0.1:18080/ready` (Port = `PUBLISHED_PORT`) antwortet mit `{"status":"ok"}`.
    - Durch den Proxy: `https://<domain>/` im Browser öffnen und anmelden.
 
-   `https://<domain>/ready` und `/health` antworten mit 404, wenn der Proxy sie wie in der [Proxy-Anleitung](installation/proxy.md) nicht öffentlich weiterreicht. `./update.sh --status` meldet dann zu beiden Adressen „antwortet nicht mit 2xx“, zählt 2 Probleme und endet mit Fehlercode. Das ist in diesem Fall erwartet.
+   `https://<domain>/ready` und `/health` antworten mit 404, wenn der Proxy sie wie in der [Proxy-Anleitung](installation/proxy.md) nicht öffentlich weiterreicht. `./update.sh --status` meldet dann zu beiden Adressen „antwortet nicht mit 2xx“, zählt 2 Probleme und endet mit Fehlercode. Auch `update.sh` selbst zeigt am Ende eines Updates oder Rollbacks für beide Adressen 404 mit „noch nicht bereit“ bzw. „keine Antwort“. Das ist in diesem Fall erwartet.
 6. Optional: das alte Netz entfernen (Docker tut das nicht selbst). Ein Proxy im Swarm hängt nach Schritt 4 noch darin, sonst scheitert der letzte Befehl mit „is in use by service“. Deshalb zuerst den Proxy lösen (auch in dessen Stack-Datei streichen; der Proxy startet dabei neu):
 
    ```sh
