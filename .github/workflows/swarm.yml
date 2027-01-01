@@ -35,7 +35,8 @@ jobs:
           set -o pipefail
           scripts/test-swarm-setup.sh 2>&1 | tee swarm-test.log
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: failure()
         with:
           name: swarm-test-log
           path: swarm-test.log
+          retention-days: 3
