@@ -15560,7 +15560,7 @@
       }
      },
      {
-      "description": "Standard Ende des nächsten Kalenderjahres; höchstens 18 Monate nach from",
+      "description": "Standard Ende des nächsten Kalenderjahres, spätestens 18 Monate nach from; höchstens 18 Monate nach from",
       "in": "query",
       "name": "to",
       "required": false,
@@ -16481,5 +16481,5 @@
    "url": "/"
   }
  ],
- "x-source-sha256": "b1614579e7a7155ea8285c9b358126ea9eb2b0ef06fa2b362d8810c6ddb7064f"
+ "x-source-sha256": "b2d65627a477d91d78d6bbc587b1a8cf0e467988cb9aaee269f836c269abf253"
 }
