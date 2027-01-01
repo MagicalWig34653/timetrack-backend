@@ -1117,7 +1117,7 @@ paths:
       security: [ { session: [] } ]
       parameters:
         - { name: from, in: query, required: false, schema: { type: string, format: date }, description: Standard heute (Zeitzone des Arbeitsmodells) }
-        - { name: to, in: query, required: false, schema: { type: string, format: date }, description: Standard Ende des nächsten Kalenderjahres; höchstens 18 Monate nach from }
+        - { name: to, in: query, required: false, schema: { type: string, format: date }, description: "Standard Ende des nächsten Kalenderjahres, spätestens 18 Monate nach from; höchstens 18 Monate nach from" }
         - { name: maxVacationDays, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 60, default: 10 } }
         - { name: minDaysOff, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 60, default: 4 } }
         - { name: limit, in: query, required: false, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }

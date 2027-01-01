@@ -6,6 +6,10 @@ import Vapor
 
 enum VacationSuggestionLimits {
     static let maxSpanMonths = 18
+    /// End of the next calendar year, capped at the maximum span so that the default range is always accepted.
+    static func defaultEnd(from: LocalDate) throws -> LocalDate {
+        min(try LocalDate(year: from.year + 1, month: 12, day: 31), try from.addingMonths(maxSpanMonths))
+    }
     static let defaultMaxVacationDays = 10, maxMaxVacationDays = 60
     static let defaultMinDaysOff = 4, maxMinDaysOff = 60
     static let defaultLimit = 20, maxLimit = 100
@@ -60,7 +64,7 @@ extension VacationService {
         calendar.timeZone = TimeZone(identifier: models.last?.timezone ?? "Europe/Berlin") ?? TimeZone(secondsFromGMT: 0)!
         let today = LocalDate.local(now, calendar: calendar)
         let from = query.from ?? today
-        let to = try query.to ?? LocalDate(year: from.year + 1, month: 12, day: 31)
+        let to = try query.to ?? VacationSuggestionLimits.defaultEnd(from: from)
         let maxDays = query.maxVacationDays ?? VacationSuggestionLimits.defaultMaxVacationDays
         let minOff = query.minDaysOff ?? VacationSuggestionLimits.defaultMinDaysOff
         let limit = query.limit ?? VacationSuggestionLimits.defaultLimit

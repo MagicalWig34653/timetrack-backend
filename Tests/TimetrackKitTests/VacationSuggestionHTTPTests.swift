@@ -44,10 +44,10 @@ extension AuthTests {
         XCTAssertEqual(((school.first?["schoolHolidays"] as? [[String: Any]])?.first?["name"]) as? String, "Sommerferien")
         let limited = try object(await suggestions(app, context, "from=2026-05-01&to=2026-07-31&limit=2"))
         XCTAssertEqual((limited["suggestions"] as? [Any])?.count, 2)
-        // Defaults: from today, until the end of next year.
+        // Defaults: from today, until the end of next year or 18 months ahead, whichever comes first.
         let defaults = try object(await suggestions(app, context, ""))
         let from = try XCTUnwrap(defaults["from"] as? String), to = try XCTUnwrap(defaults["to"] as? String)
-        XCTAssertEqual(to, "\(try XCTUnwrap(Int(from.prefix(4))) + 1)-12-31")
+        XCTAssertLessThanOrEqual(to, "\(try XCTUnwrap(Int(from.prefix(4))) + 1)-12-31")
         XCTAssertLessThanOrEqual((defaults["suggestions"] as? [Any])?.count ?? 0, 20)
     }
 
@@ -82,6 +82,11 @@ extension AuthTests {
 
     func vacationSuggestionScenarios() -> [Scenario] {
         [scenarioVacationSuggestions, scenarioVacationSuggestionsValidation, scenarioVacationSuggestionsIsolation]
+    }
+    func testVacationSuggestionsDefaultEndStaysWithinMaximumSpan() throws {
+        let january = try LocalDate(year: 2027, month: 1, day: 1), july = try LocalDate(year: 2027, month: 7, day: 1)
+        XCTAssertEqual(try VacationSuggestionLimits.defaultEnd(from: january), try LocalDate(year: 2028, month: 7, day: 1))
+        XCTAssertEqual(try VacationSuggestionLimits.defaultEnd(from: july), try LocalDate(year: 2028, month: 12, day: 31))
     }
     func testVacationSuggestionsSQLite() async throws {
         for scenario in vacationSuggestionScenarios() { try await withApp(scenario) }
