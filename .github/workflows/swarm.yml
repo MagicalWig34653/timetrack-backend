@@ -22,7 +22,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Looks for the green pull request run of exactly these files; then main does not repeat it.
+  reuse:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: find
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/green_tree.py
+
   swarm:
+    needs: reuse
+    # !cancelled(): a skipped (pull request) or failed search must not skip the test with it
+    if: ${{ !cancelled() && needs.reuse.outputs.run == '' }}
     name: Swarm deploy smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 45

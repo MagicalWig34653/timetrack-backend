@@ -26,6 +26,8 @@ In allen Repositories außerdem: Issue-Vorlagen (Fehler, Funktion; deutsch, mit 
 
 ## Entscheidungen und Annahmen
 
+- **Kein zweiter Lauf für denselben Stand (02.01.2027):** Bei einem Push auf `main` suchen `ci.yml` und `swarm.yml` zuerst den grünen PR-Lauf mit genau denselben Dateien (`scripts/green_tree.py`, Tests in `scripts/test_green_tree.py`). Gibt es ihn, starten die Testjobs nicht. Ist etwas unklar (Branch enthielt `main` nicht, ein Job fehlte oder war rot, Lauf älter als 24 Stunden, neue Paketversionen, GitHub antwortet nicht), läuft alles. Releases, Läufe von Hand und `docker.yml` sind unverändert.
+- **Testdatenbank im Arbeitsspeicher (02.01.2027):** Der MariaDB-Dienst der CI legt seine Daten per `--tmpfs` ab, weil jeder Test eine eigene Wegwerf-Datenbank anlegt.
 - **Swift-Toolchain:** `Package.swift` verlangt `swift-tools-version:6.3`, das Dockerfile nutzt `swift:6.3-noble` (Build-Argument `SWIFT_VERSION`). Die CI verwendet dasselbe offizielle Image `swift:6.3-noble` als Job-Container. Wird das Dockerfile angehoben, muss `ci.yml` (Umgebungsvariable `SWIFT_IMAGE` und die `container:`-Zeilen) und der PWA-Job mitgezogen werden. Das Image-Tag wurde nicht gegen Docker Hub geprüft, nur gegen das Dockerfile, das lokal damit baut.
 - **`--build-system native`** wird überall verwendet wie lokal (EINRICHTUNG.md). Unter Linux ist das nur Konsistenz; bei Problemen kann es dort entfallen.
 - **MariaDB-Variablen** stammen aus `scripts/dev-env.sh test-db`: `MARIADB_TEST_HOST`, `_PORT`, `_USER`, `_PASSWORD`, `_DB`. Der Service-Container `mariadb:12.3` hat ein Wegwerf-Root-Passwort, das nur im Job-Netz existiert (kein Secret nötig). Die Tests legen eigene Wegwerf-Datenbanken an, deshalb Benutzer `root`.
