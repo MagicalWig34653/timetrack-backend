@@ -59,9 +59,71 @@ jobs:
           echo "tag ${tag}: HTTP ${code}"
           if [ "$code" = "200" ]; then echo "build=false" >> "$GITHUB_OUTPUT"; else echo "build=true" >> "$GITHUB_OUTPUT"; fi
 
+  # The PWA is built once per run and every image of every architecture gets these files: replicas on different
+  # architectures must answer with the same file names (the build date is part of the scripts).
+  pwa:
+    name: Build the PWA files once
+    needs: gate
+    if: needs.gate.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      revision: ${{ steps.pwa.outputs.sha }}
+      pwa_version: ${{ steps.build_info.outputs.pwa_version }}
+      version: ${{ steps.build_info.outputs.version }}
+      date: ${{ steps.build_info.outputs.date }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check out the PWA (built into the image)
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository_owner }}/timetrack-pwa
+          path: pwa-src
+          ref: ${{ vars.PWA_REF || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'main' }}
+      - name: Resolve the PWA revision
+        id: pwa
+        run: echo "sha=$(git -C pwa-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Resolve version and build date (shown in the app under Hilfe, ADR-0023)
+        id: build_info
+        env:
+          PWA_REF: ${{ vars.PWA_REF || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'main' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
+          elif [ -n "$PR_NUMBER" ]; then version="pr-${PR_NUMBER}"
+          else version="$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')"; fi
+          {
+            echo "version=${version}"
+            echo "pwa_version=$(printf '%s' "${PWA_REF#v}" | tr -c 'A-Za-z0-9._-' '-')"
+            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-contexts: pwa-src=./pwa-src
+          target: pwa-files
+          build-args: |
+            PWA_REVISION=${{ steps.pwa.outputs.sha }}
+            PWA_VERSION=${{ steps.build_info.outputs.pwa_version }}
+            BUILD_DATE=${{ steps.build_info.outputs.date }}
+          # an attestation would be written next to the files and end up in the images
+          provenance: false
+          outputs: type=local,dest=${{ runner.temp }}/pwa-files
+          cache-from: type=gha,scope=pwa
+          cache-to: type=gha,mode=max,scope=pwa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pwa-files
+          path: ${{ runner.temp }}/pwa-files/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
   build:
     name: Build ${{ matrix.platform }}
-    needs: gate
+    needs: [gate, pwa]
     if: needs.gate.outputs.build == 'true'
     strategy:
       fail-fast: false
@@ -88,29 +150,10 @@ jobs:
       # deploy/swarm/update.sh shows the part between the running and the new revision before it asks (show_whats_new).
       - name: Change list for the image label dev.timetrack.changes
         run: echo "IMAGE_CHANGES=$(scripts/image-changes.sh --max 200 --label)" >> "$GITHUB_ENV"
-      - name: Check out the PWA (built into the image)
-        uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
-          repository: ${{ github.repository_owner }}/timetrack-pwa
-          path: pwa-src
-          ref: ${{ vars.PWA_REF || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'main' }}
-      - name: Resolve the PWA revision
-        id: pwa
-        run: echo "sha=$(git -C pwa-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Resolve version and build date (shown in the app under Hilfe, ADR-0023)
-        id: build_info
-        env:
-          PWA_REF: ${{ vars.PWA_REF || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'main' }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
-          elif [ -n "$PR_NUMBER" ]; then version="pr-${PR_NUMBER}"
-          else version="$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')"; fi
-          {
-            echo "version=${version}"
-            echo "pwa_version=$(printf '%s' "${PWA_REF#v}" | tr -c 'A-Za-z0-9._-' '-')"
-            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          } >> "$GITHUB_OUTPUT"
+          name: pwa-files
+          path: ${{ runner.temp }}/pwa-files
       - uses: docker/setup-buildx-action@v4
       - name: Log in to GHCR
         if: github.event_name != 'pull_request'
@@ -126,20 +169,20 @@ jobs:
           images: ${{ env.IMAGE }}
           labels: |
             org.opencontainers.image.licenses=AGPL-3.0-only
-            dev.timetrack.pwa-revision=${{ steps.pwa.outputs.sha }}
+            dev.timetrack.pwa-revision=${{ needs.pwa.outputs.revision }}
             dev.timetrack.changes=${{ env.IMAGE_CHANGES }}
       - name: Build and push by digest
         id: build
         uses: docker/build-push-action@v7
         with:
           context: .
-          build-contexts: pwa-src=./pwa-src
+          build-contexts: pwa-files=${{ runner.temp }}/pwa-files
           build-args: |
-            PWA_REVISION=${{ steps.pwa.outputs.sha }}
-            PWA_VERSION=${{ steps.build_info.outputs.pwa_version }}
-            APP_VERSION=${{ steps.build_info.outputs.version }}
+            PWA_REVISION=${{ needs.pwa.outputs.revision }}
+            PWA_VERSION=${{ needs.pwa.outputs.pwa_version }}
+            APP_VERSION=${{ needs.pwa.outputs.version }}
             GIT_SHA=${{ github.sha }}
-            BUILD_DATE=${{ steps.build_info.outputs.date }}
+            BUILD_DATE=${{ needs.pwa.outputs.date }}
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: ${{ github.event_name != 'pull_request' && 'mode=max' || 'false' }}
@@ -160,18 +203,9 @@ jobs:
       - name: Export digest
         if: github.event_name != 'pull_request'
         run: |
-          printf '%s' "${{ steps.pwa.outputs.sha }}" > pwa-revision.txt
           mkdir -p "${{ runner.temp }}/digests"
           digest="${{ steps.build.outputs.digest }}"
           touch "${{ runner.temp }}/digests/${digest#sha256:}"
-      - name: Upload the PWA revision (for the unique tag)
-        if: github.event_name != 'pull_request' && matrix.pair == 'linux-amd64'
-        uses: actions/upload-artifact@v7
-        with:
-          name: pwa-revision
-          path: pwa-revision.txt
-          retention-days: 1
-          if-no-files-found: error
       - name: Upload digest
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
@@ -197,48 +231,29 @@ jobs:
     # Pull requests do not push, so the amd64 image is rebuilt from the layer cache, loaded and started once.
     name: Smoke test (amd64, pull request)
     if: github.event_name == 'pull_request'
-    needs: build
+    needs: [pwa, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - name: Lower-case image name (registry names must be lower case)
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/timetrack-backend" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
-      - name: Check out the PWA (built into the image)
-        uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
-          repository: ${{ github.repository_owner }}/timetrack-pwa
-          path: pwa-src
-          ref: ${{ vars.PWA_REF || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'main' }}
-      - name: Resolve the PWA revision
-        id: pwa
-        run: echo "sha=$(git -C pwa-src rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Resolve version and build date (shown in the app under Hilfe, ADR-0023)
-        id: build_info
-        env:
-          PWA_REF: ${{ vars.PWA_REF || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || 'main' }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"
-          elif [ -n "$PR_NUMBER" ]; then version="pr-${PR_NUMBER}"
-          else version="$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')"; fi
-          {
-            echo "version=${version}"
-            echo "pwa_version=$(printf '%s' "${PWA_REF#v}" | tr -c 'A-Za-z0-9._-' '-')"
-            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          } >> "$GITHUB_OUTPUT"
+          name: pwa-files
+          path: ${{ runner.temp }}/pwa-files
       - uses: docker/setup-buildx-action@v4
       - name: Build amd64 image into the local daemon
         uses: docker/build-push-action@v7
         with:
           context: .
-          build-contexts: pwa-src=./pwa-src
+          build-contexts: pwa-files=${{ runner.temp }}/pwa-files
           build-args: |
-            PWA_REVISION=${{ steps.pwa.outputs.sha }}
-            PWA_VERSION=${{ steps.build_info.outputs.pwa_version }}
-            APP_VERSION=${{ steps.build_info.outputs.version }}
+            PWA_REVISION=${{ needs.pwa.outputs.revision }}
+            PWA_VERSION=${{ needs.pwa.outputs.pwa_version }}
+            APP_VERSION=${{ needs.pwa.outputs.version }}
             GIT_SHA=${{ github.sha }}
-            BUILD_DATE=${{ steps.build_info.outputs.date }}
+            BUILD_DATE=${{ needs.pwa.outputs.date }}
           platforms: linux/amd64
           load: true
           tags: timetrack-ci:smoke
@@ -252,7 +267,7 @@ jobs:
   merge:
     name: Publish multi-arch image
     if: github.event_name != 'pull_request'
-    needs: [build, pwa-compare]
+    needs: [pwa, build, pwa-compare]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -261,13 +276,11 @@ jobs:
       - name: Lower-case image name (registry names must be lower case)
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/timetrack-backend" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: pwa-revision
-          path: ${{ runner.temp }}/pwa
       - name: Unique tag (backend commit and PWA commit)
         id: unique
-        run: echo "tag=sha-${GITHUB_SHA::7}-$(cut -c1-7 "${{ runner.temp }}/pwa/pwa-revision.txt")" >> "$GITHUB_OUTPUT"
+        env:
+          PWA_REVISION: ${{ needs.pwa.outputs.revision }}
+        run: echo "tag=sha-${GITHUB_SHA::7}-${PWA_REVISION::7}" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/digests

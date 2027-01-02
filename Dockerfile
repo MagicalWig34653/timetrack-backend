@@ -28,6 +28,12 @@ RUN --mount=type=bind,from=pwa-src,source=.,target=/ctx \
         --exclude=./test-results -cf - . | tar -C /src -xf - \
     && if [ -f package.json ]; then npm ci && npm run build; else mkdir -p build; fi
 
+# Only the built files. Every build of the PWA gives other file names (the build date is part of the scripts), so images
+# of several architectures must not each build their own: build this stage once and pass the result to every image with
+# --build-context pwa-files=<dir> (.github/workflows/docker.yml).
+FROM scratch AS pwa-files
+COPY --from=pwa-build /src/build /
+
 # Dependency resolution only fetches git sources (architecture independent). It runs on the
 # native builder platform because `swift package resolve` crashes under QEMU emulation
 # (Illegal instruction) when the target platform differs from the host.
@@ -96,7 +102,7 @@ RUN cp /tmp/notices/swiftpm /usr/share/doc/timetrack/THIRD-PARTY-NOTICES \
 WORKDIR /app
 COPY --from=build --chown=timetrack:timetrack /staging/ /app/
 # Built PWA (static files, no Node at runtime), served by the backend (PWA_STATIC_DIR).
-COPY --from=pwa-build --chown=timetrack:timetrack /src/build /srv/pwa
+COPY --from=pwa-files --chown=timetrack:timetrack / /srv/pwa
 # Translates VAR_FILE (Docker/Swarm secrets) into VAR, then execs /app/App (scripts/docker-entrypoint.sh).
 COPY --chown=timetrack:timetrack --chmod=0755 scripts/docker-entrypoint.sh /app/docker-entrypoint.sh
 
