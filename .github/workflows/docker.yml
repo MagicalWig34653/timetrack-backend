@@ -19,6 +19,7 @@ on:
       - "Package.resolved"
       - "Sources/**"
       - "scripts/docker-entrypoint.sh"
+      - "scripts/pwa-file-list.sh"
       - ".github/workflows/docker.yml"
   schedule:
     # The PWA lives in another repository: every 15 minutes a gate checks whether main of the PWA has no image yet.
@@ -143,9 +144,19 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           provenance: ${{ github.event_name != 'pull_request' && 'mode=max' || 'false' }}
           sbom: ${{ github.event_name != 'pull_request' }}
-          outputs: ${{ github.event_name != 'pull_request' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
+          outputs: ${{ github.event_name != 'pull_request' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=docker,name=timetrack-ci:pwa' }}
           cache-from: type=gha,scope=${{ matrix.pair }}
           cache-to: type=gha,mode=max,scope=${{ matrix.pair }}
+      - name: List the PWA files of this image
+        env:
+          BUILT: ${{ github.event_name != 'pull_request' && format('{0}@{1}', env.IMAGE, steps.build.outputs.digest) || 'timetrack-ci:pwa' }}
+        run: scripts/pwa-file-list.sh "$BUILT" > pwa-files.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pwa-files-${{ matrix.pair }}
+          path: pwa-files.txt
+          if-no-files-found: error
+          retention-days: 1
       - name: Export digest
         if: github.event_name != 'pull_request'
         run: |
@@ -169,6 +180,18 @@ jobs:
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
+
+  pwa-compare:
+    name: Same PWA files on both architectures
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pwa-files-*
+      - name: Compare
+        run: diff -u pwa-files-linux-amd64/pwa-files.txt pwa-files-linux-arm64/pwa-files.txt
 
   smoke-pr:
     # Pull requests do not push, so the amd64 image is rebuilt from the layer cache, loaded and started once.
@@ -229,7 +252,7 @@ jobs:
   merge:
     name: Publish multi-arch image
     if: github.event_name != 'pull_request'
-    needs: build
+    needs: [build, pwa-compare]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
