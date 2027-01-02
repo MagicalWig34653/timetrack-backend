@@ -79,3 +79,8 @@ Diese Datei hält nur kurze Einträge (Datum, Entscheidung, Grund), die keinen e
 
 - Geprüft wird die Bereitschaft am Knoten über den veröffentlichten Port, durch den Proxy nur die Oberfläche. Grund: Die Proxy-Anleitung sperrt `/ready` und `/health` öffentlich; `update.sh --status` meldet dann zwei erwartete Probleme (Skript unverändert, `deploy/swarm/**` nicht angefasst).
 - Für einen Proxy im Swarm nennt die Doku den Messwert 162 s. Grund: Ohne Größenordnung kann der Betreiber kein Zeitfenster wählen.
+
+## 02.01.2027: PWA einmal je Lauf bauen (Karte D0997EE2)
+
+- **Entscheidung:** `docker.yml` baut die PWA in einem eigenen Job, beide Architektur-Images übernehmen dieselben Dateien; die CI vergleicht `/srv/pwa` beider Images, vor dem Anlegen der Tags. Das Baudatum bleibt in den Skripten. Vorlage: LAB Hub (C60FB99A).
+- **Grund:** Getrennte Bauten ergaben verschiedene Dateinamen; mit Replikaten auf beiden Architekturen kann der Start an einem fehlenden Skript scheitern.
